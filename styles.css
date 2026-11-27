@@ -40,6 +40,126 @@
   color-scheme: dark;
 }
 
+/* Тёплая светлая тема: бежевый фон и акцент тёрракота */
+:root[data-theme="sepia"] {
+  --bg: #f6efe4;
+  --surface: #fffaf1;
+  --surface-2: #efe3d2;
+  --surface-3: #e4d4bd;
+  --text: #3b2f25;
+  --muted: #846f5c;
+  --border: #ddcdb8;
+  --primary: #a14f2e;
+  --primary-soft: #f5e2d5;
+  --primary-contrast: #ffffff;
+  --danger: #b23a2b;
+  --danger-soft: #f7ded9;
+  --success: #3f7a4f;
+  --warning: #a86512;
+  --shadow: 0 2px 10px rgba(90, 61, 34, .10);
+  color-scheme: light;
+}
+
+/* Светлая тема в зелёных тонах: шалфей и изумруд */
+:root[data-theme="green"] {
+  --bg: #eef5f0;
+  --surface: #ffffff;
+  --surface-2: #e3eee7;
+  --surface-3: #d4e5da;
+  --text: #16281e;
+  --muted: #5c7566;
+  --border: #cfe0d4;
+  --primary: #157347;
+  --primary-soft: #daf0e2;
+  --primary-contrast: #ffffff;
+  --danger: #b23a2b;
+  --danger-soft: #f8deda;
+  --success: #15803d;
+  --warning: #b45309;
+  --shadow: 0 2px 10px rgba(21, 115, 71, .10);
+  color-scheme: light;
+}
+
+/* Светлая тема в фиолетовых тонах: лаванда и матовый фиолетовый */
+:root[data-theme="violet"] {
+  --bg: #f4f1fb;
+  --surface: #ffffff;
+  --surface-2: #ebe5f7;
+  --surface-3: #ded5ef;
+  --text: #241b38;
+  --muted: #6c6285;
+  --border: #ddd4ec;
+  --primary: #6d28d9;
+  --primary-soft: #e9defc;
+  --primary-contrast: #ffffff;
+  --danger: #b91c1c;
+  --danger-soft: #f8dede;
+  --success: #15803d;
+  --warning: #b45309;
+  --shadow: 0 2px 10px rgba(76, 29, 149, .10);
+  color-scheme: light;
+}
+
+/* Светлая тема «Розовая»: пудровый фон и малиновый акцент */
+:root[data-theme="pink"] {
+  --bg: #fff1f5;
+  --surface: #fffafc;
+  --surface-2: #fbe4ec;
+  --surface-3: #f6d3e0;
+  --text: #3f1728;
+  --muted: #8b6475;
+  --border: #efd0dc;
+  --primary: #db2777;
+  --primary-soft: #fce4ef;
+  --primary-contrast: #ffffff;
+  --danger: #be123c;
+  --danger-soft: #fbe0e7;
+  --success: #15803d;
+  --warning: #b45309;
+  --shadow: 0 2px 10px rgba(190, 18, 60, .10);
+  color-scheme: light;
+}
+
+/* Светлая тема «Песочная»: кремовый фон и бежевый акцент */
+:root[data-theme="beige"] {
+  --bg: #faf5ec;
+  --surface: #fffdf8;
+  --surface-2: #efe6d7;
+  --surface-3: #e4d8c5;
+  --text: #3a3128;
+  --muted: #7d7061;
+  --border: #ded2bf;
+  --primary: #7c5f3d;
+  --primary-soft: #ede2d2;
+  --primary-contrast: #ffffff;
+  --danger: #b23a2b;
+  --danger-soft: #f7ded9;
+  --success: #3f7a4f;
+  --warning: #a86512;
+  --shadow: 0 2px 10px rgba(124, 95, 61, .12);
+  color-scheme: light;
+}
+
+/* Тёмная тема «Океан»: глубокий синий и бирюзовый акцент */
+:root[data-theme="ocean"] {
+  --bg: #071c25;
+  --surface: #0e2b36;
+  --surface-2: #143845;
+  --surface-3: #1c4a59;
+  --text: #e2f4f5;
+  --muted: #91b2b9;
+  --border: #24505e;
+  --primary: #22d3ee;
+  --primary-soft: #134e5a;
+  --primary-contrast: #04222b;
+  --danger: #fb7185;
+  --danger-soft: #4c1d2b;
+  --success: #34d399;
+  --warning: #fbbf24;
+  --shadow: 0 4px 16px rgba(0, 0, 0, .28);
+  color-scheme: dark;
+}
+
 * { box-sizing: border-box; }
 
 html, body { margin: 0; padding: 0; }
@@ -141,6 +261,8 @@ label.field > span { display: block; margin-bottom: 6px; }
 .segmented { display: flex; background: var(--surface-2); border-radius: 12px; padding: 4px; gap: 4px; }
 .segmented button { flex: 1; min-height: 38px; border: 0; background: transparent; border-radius: 9px; font-size: 14px; padding: 6px 4px; }
 .segmented button.active { background: var(--surface); color: var(--primary); font-weight: 700; box-shadow: var(--shadow); }
+.segmented.theme-picker { flex-wrap: wrap; }
+.segmented.theme-picker button { flex: 1 1 28%; min-width: 88px; }
 
 /* Cards */
 .card {
@@ -244,7 +366,28 @@ label.field > span { display: block; margin-bottom: 6px; }
 .set-head { font-size: 12px; color: var(--muted); margin-bottom: 5px; }
 .set-row { margin-bottom: 6px; }
 .set-row input { min-height: 44px; padding: 8px; text-align: center; font-variant-numeric: tabular-nums; }
+.set-head.cardio-head, .set-row.cardio-row {
+  grid-template-columns: 26px minmax(62px, 1fr) minmax(86px, 1fr) minmax(70px, 1fr) 36px 36px;
+}
 .set-num { font-size: 13px; color: var(--muted); text-align: center; font-variant-numeric: tabular-nums; }
+
+/* Разминка: отдельный блок до основных упражнений */
+.warmup-list { display: flex; flex-direction: column; gap: 6px; }
+.warmup-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto auto;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 10px;
+  border-radius: 12px;
+  background: var(--surface-2);
+}
+.warmup-row.done { color: var(--primary); }
+.warmup-check { display: flex; align-items: center; gap: 8px; min-width: 0; cursor: pointer; font-size: 14px; }
+.warmup-check input { width: 20px; height: 20px; flex: none; accent-color: var(--primary); }
+.warmup-time { white-space: nowrap; font-size: 12px; color: var(--muted); }
+.warmup-time input { width: 58px; min-height: 34px; padding: 4px 6px; text-align: center; }
+.warmup-note { grid-column: 1 / -1; margin-top: -4px; }
 .exercise-block { border-top: 1px solid var(--border); padding-top: 14px; margin-top: 14px; }
 .exercise-block:first-child { border-top: 0; padding-top: 0; margin-top: 0; }
 .pr-badge { display: inline-block; font-size: 11px; font-weight: 700; color: var(--success); background: var(--surface-2); background: color-mix(in srgb, var(--success) 14%, transparent); padding: 2px 7px; border-radius: 20px; }
