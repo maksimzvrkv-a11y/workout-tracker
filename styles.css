@@ -446,6 +446,11 @@ select.inline-input.set-tag { min-width: 104px; }
 .tabs::-webkit-scrollbar { display: none; }
 .tabs button { flex: none; min-height: 38px; padding: 7px 13px; border-radius: 20px; font-size: 14px; background: var(--surface-2); border-color: transparent; }
 .tabs button.active { background: var(--primary); color: var(--primary-contrast); font-weight: 700; border-color: transparent; }
+.settings-pane:not(.active) { display: none; }
+.settings-pane > .card:first-child { margin-top: 0; }
+.popular-panel summary { cursor: pointer; }
+.popular-list { display: flex; flex-direction: column; gap: 6px; }
+.popular-row { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; padding: 6px 8px; border-radius: 10px; background: var(--surface-2); font-size: 13px; }
 
 /* Stats */
 .stat-grid { display: grid; grid-template-columns: repeat(2, 1fr); gap: 10px; }

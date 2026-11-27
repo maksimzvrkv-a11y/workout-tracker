@@ -265,6 +265,15 @@ function catalogByName(name) {
   return EXERCISE_CATALOG.find((e) => e.name.toLowerCase() === key) || null;
 }
 
+function catalogNameKey(name) { return String(name || '').trim().toLowerCase(); }
+function isCatalogDeclined(name) { return (data.declinedExercises || []).includes(catalogNameKey(name)); }
+// Каталог, которого ещё нет в библиотеке и который пользователь не исключил.
+function catalogMissing() {
+  return EXERCISE_CATALOG.filter((e) =>
+    !data.exercises.some((x) => catalogNameKey(x.name) === catalogNameKey(e.name)) &&
+    !isCatalogDeclined(e.name));
+}
+
 function catalogFields(ex) {
   return {
     groups: [...ex.groups], primaries: [...ex.primaries],
@@ -310,7 +319,10 @@ function normalizeWarmup(raw) {
   const done = Array.isArray(source.done)
     ? [...new Set(source.done.filter((id) => typeof id === 'string' && ids.has(id)))]
     : [];
-  return { done, items };
+  // Разминка включается явно. Старые копии с отметками/своими упражнениями сохраняют её включённой.
+  const enabled = source.enabled === true ||
+    (source.enabled === undefined && (done.length > 0 || items.length > 0));
+  return { enabled, done, items };
 }
 
 function warmupEntries(warmup) {
@@ -349,6 +361,7 @@ function cloneWarmup(warmup, keepDone = false) {
   (source.items || []).forEach((it) => ids.set(it.id,
     WARMUP_CATALOG.some((c) => c.id === it.id) ? it.id : uid()));
   return {
+    enabled: source.enabled === true,
     done: keepDone ? (source.done || []).map((id) => ids.get(id) || id) : [],
     items: (source.items || []).map((it) => ({ ...it, id: ids.get(it.id) || uid() }))
   };
@@ -480,6 +493,9 @@ function defaults() {
         body: { enabled: true, weeks: 4, lastNotified: null }
       }
     },
+    // Названия popular-упражнений, которые пользователь не хочет видеть.
+    // Хранятся в данных: попадают в JSON/шифрование и не возвращаются при повторном добавлении каталога.
+    declinedExercises: [],
     exercises: [],
     templates: [],
     workouts: []
@@ -596,6 +612,11 @@ function normalizeData(raw) {
     m.routines.body.lastNotified = dateStr();
   }
   d.measurements = m;
+
+  const declined = Array.isArray(raw?.declinedExercises) ? raw.declinedExercises : [];
+  d.declinedExercises = [...new Set(declined
+    .map((name) => String(name || '').trim().toLowerCase())
+    .filter((name) => name && EXERCISE_CATALOG.some((e) => e.name.toLowerCase() === name)))];
 
   d.exercises = Array.isArray(raw?.exercises) ? raw.exercises : [];
   d.templates = Array.isArray(raw?.templates) ? raw.templates : [];
@@ -1212,8 +1233,18 @@ const ui = {
   chartMetric: 'max',
   measurementMetric: 'weight',
   measurementType: 'weight',
-  editingMeasurementId: null
+  editingMeasurementId: null,
+  settingsTab: 'theme'
 };
+
+// Вкладки Настроек повторяют названия уже существующих разделов.
+const SETTINGS_TABS = [
+  { id: 'theme', label: 'Тема' },
+  { id: 'rest', label: 'Отдых' },
+  { id: 'reminder', label: 'Напоминание' },
+  { id: 'security', label: 'Защита' },
+  { id: 'backup', label: 'Резервная копия' }
+];
 
 /* ---------- Уведомления ---------- */
 
@@ -1834,7 +1865,7 @@ function lastSetFor(key, excludeWorkoutId, beforeDate) {
 
 function workoutHasData(w) {
   if (String(w.notes || '').trim()) return true;
-  if ((w.warmup?.done || []).length || (w.warmup?.items || []).length) return true;
+  if (w.warmup?.enabled && ((w.warmup.done || []).length || (w.warmup.items || []).length)) return true;
   return (w.items || []).some((it) =>
     String(it.note || '').trim() || it.sets.some((s) =>
       (num(s.weight) ?? 0) > 0 || (num(s.reps) ?? 0) > 0 ||
@@ -2466,22 +2497,37 @@ function rirTipCard(w) {
 }
 
 function warmupBlockHtml(host, template = false) {
-  const warmup = host?.warmup || { done: [], items: [] };
+  const warmup = normalizeWarmup(host?.warmup);
+  if (!warmup.enabled) {
+    return `
+      <section class="card warmup-card warmup-off mt-16">
+        <div class="row-between">
+          <div>
+            <div class="card-title">Разминка</div>
+            <div class="small muted">${template
+              ? 'Здесь можно собрать свою разминку. Пока выключена — не появляется в тренировках и ни о чём не напоминает'
+              : 'Выключена — не мешает тренировке. Включите, если сегодня разминаетесь'}</div>
+          </div>
+          <button type="button" class="btn btn-soft btn-sm" data-action="warmup-toggle">${ic('plus', 'sm')} Включить</button>
+        </div>
+      </section>`;
+  }
   const stats = warmupStats(warmup);
   const durationField = template ? 'template-warmup-duration' : 'warmup-duration';
   return `
     <section class="card warmup-card mt-16">
       <div class="row-between">
         <div>
-          <div class="card-title">Разминка</div>
+          <div class="card-title">Разминка ${template ? 'шаблона' : ''}</div>
           <div class="small muted">Отмечено ${stats.doneCount} из ${stats.total} · ${stats.doneSec ? durationText(stats.doneSec) : 'время не отмечено'}</div>
         </div>
         <div class="row wrap">
           <button type="button" class="btn btn-ghost btn-sm" data-action="warmup-all">${ic('check', 'sm')} Отметить всё</button>
           <button type="button" class="btn btn-ghost btn-sm" data-action="warmup-clear">Сбросить</button>
+          <button type="button" class="btn btn-ghost btn-sm" data-action="warmup-toggle">Выключить</button>
         </div>
       </div>
-      <div class="small muted mt-8">Суставы, мышцы и сухожилия перед основной тренировкой. Разминка не создаёт подходы, не влияет на объём и недельные цели.</div>
+      <div class="small muted mt-8">Суставы, мышцы и сухожилия перед основной тренировкой. Можно убрать ненужные упражнения и добавить свои. Разминка не создаёт подходы, не влияет на объём и недельные цели.</div>
       <div class="warmup-list mt-12">
         ${warmupEntries(warmup).map((e) => {
           const done = warmup.done.includes(e.id);
@@ -2656,8 +2702,10 @@ function viewExercises() {
     });
   });
   const ordered = [...sections.entries()].sort((a, b) => groupOrder(a[0]) - groupOrder(b[0]));
-  const missingCatalog = EXERCISE_CATALOG.filter((e) =>
-    !data.exercises.some((x) => String(x.name).trim().toLowerCase() === e.name.toLowerCase()));
+  const missing = catalogMissing();
+  const declined = (data.declinedExercises || [])
+    .map((name) => EXERCISE_CATALOG.find((e) => catalogNameKey(e.name) === name))
+    .filter(Boolean);
 
   return `
     <div class="page-head">
@@ -2665,8 +2713,29 @@ function viewExercises() {
     </div>
     <input type="search" id="library-search" data-focus-key="library-search" placeholder="Поиск упражнения" value="${esc(ui.exerciseFilter)}">
     ${groupFilterChips(ui.exerciseGroupFilter, 'library-group-filter')}
-    <button type="button" class="btn btn-soft btn-block mt-12" data-action="add-popular-exercises" ${missingCatalog.length ? '' : 'disabled'}>${ic('layers')} ${missingCatalog.length ? `Популярные упражнения (${missingCatalog.length})` : 'Популярные упражнения уже добавлены'}</button>
+    <button type="button" class="btn btn-soft btn-block mt-12" data-action="add-popular-exercises" ${missing.length ? '' : 'disabled'}>${ic('layers')} ${missing.length ? `Популярные упражнения (${missing.length})` : 'Популярные упражнения уже добавлены'}</button>
     <div class="small muted mt-8">${EXERCISE_CATALOG.length} распространённых упражнений с готовой разметкой мышц. Свои названия и правки останутся как есть.</div>
+    <details class="card popular-panel mt-12">
+      <summary class="card-title">Выбрать или исключить популярные</summary>
+      <div class="small muted mt-8">«Не использовать» убирает упражнение из предложений и из общей кнопки. Вернуть его можно здесь же.</div>
+      <div class="popular-list mt-12">
+        ${missing.length ? missing.map((e) => `
+          <div class="popular-row">
+            <span class="grow">${esc(e.name)}</span>
+            <button type="button" class="btn btn-ghost btn-sm" data-action="add-popular-one" data-name="${esc(e.name)}">Добавить</button>
+            <button type="button" class="btn btn-ghost btn-sm" data-action="decline-popular" data-name="${esc(e.name)}">Не использовать</button>
+          </div>`).join('') : '<div class="small muted">Все доступные упражнения уже в библиотеке.</div>'}
+      </div>
+      ${declined.length ? `
+        <div class="small muted mt-12">Исключено: ${declined.length}</div>
+        <div class="popular-list">
+          ${declined.map((e) => `
+            <div class="popular-row">
+              <span class="grow muted">${esc(e.name)}</span>
+              <button type="button" class="btn btn-ghost btn-sm" data-action="restore-popular" data-name="${esc(e.name)}">Вернуть</button>
+            </div>`).join('')}
+        </div>` : ''}
+    </details>
     <button type="button" class="btn btn-primary btn-block mt-12" data-action="new-exercise">${ic('plus')} Добавить упражнение</button>
     <div class="mt-16">
       ${ordered.length ? ordered.map(([groupId, items]) => `
@@ -3436,12 +3505,19 @@ function viewSettings() {
     && !notificationPermission();
   const notifyLabel = s.notifyAsked && !notificationPermission()
     ? 'Открыть настройки уведомлений' : 'Разрешить уведомления';
+  const active = SETTINGS_TABS.some((t) => t.id === ui.settingsTab) ? ui.settingsTab : 'theme';
+  const pane = (id) => `settings-pane ${active === id ? 'active' : ''}`;
 
   return `
-    <div class="page-head"><div><h1>Настройки</h1><div class="small muted">Тема, отдых и резервные копии</div></div></div>
+    <div class="page-head"><div><h1>Настройки</h1><div class="small muted">Тема, отдых, защита и резервные копии</div></div></div>
 
     ${installHintCard()}
 
+    <div class="tabs settings-tabs" role="tablist" aria-label="Разделы настроек">
+      ${SETTINGS_TABS.map((t) => `<button type="button" role="tab" data-action="settings-tab" data-tab="${t.id}" class="${active === t.id ? 'active' : ''}" aria-selected="${active === t.id}">${t.label}</button>`).join('')}
+    </div>
+
+    <div class="${pane('theme')}" data-pane="theme">
     <div class="card">
       <h3>Тема</h3>
       <div class="segmented theme-picker">
@@ -3460,7 +3536,10 @@ function viewSettings() {
         ? 'Понедельник сравнивается с прошлым понедельником. Если в тот день тренировки не было, подсказки не подменяются другим днём.'
         : 'Подсказки берутся от ближайшей более ранней тренировки.'}</div>
     </div>
+    ${updateCard()}
+    </div>
 
+    <div class="${pane('rest')}" data-pane="rest">
     <div class="card">
       <h3>Отдых между подходами</h3>
       <label class="field"><span>Время, секунд (10–600)</span>
@@ -3496,7 +3575,9 @@ function viewSettings() {
       ${batteryOptimizationOff() ? `<button type="button" class="btn btn-soft btn-block mt-8" data-action="battery">${ic('check')} Отключить оптимизацию батареи</button>
       <div class="small muted mt-8">Иначе система может выгрузить таймер при долгом отдыхе.</div>` : ''}
     </div>
+    </div>
 
+    <div class="${pane('reminder')}" data-pane="reminder">
     <div class="card">
       <h3>Напоминание и автобэкап</h3>
       <button type="button" class="btn btn-block ${s.reminderEnabled ? 'btn-primary' : 'btn-soft'}" data-action="reminder-toggle">
@@ -3518,9 +3599,9 @@ function viewSettings() {
              : 'Локальная копия ещё не создана.'} ${nativeBridge() ? 'В APK она также сохраняется в файлы приложения.' : ''}</div>
            ${hasAutoBackup() ? `<button type="button" class="btn btn-soft btn-block mt-8" data-action="backup-restore">${ic('upload')} Восстановить из автобэкапа</button>` : ''}`}
     </div>
+    </div>
 
-    ${updateCard()}
-
+    <div class="${pane('security')}" data-pane="security">
     <div class="card">
       <h3>Защита PIN-кодом</h3>
       ${secureMode
@@ -3537,7 +3618,9 @@ function viewSettings() {
         : `<div class="small muted mb-12">PIN шифрует все тренировки на этом устройстве через AES-GCM. Ключ выводится из PIN, поэтому потерянный PIN восстановить нельзя — сохраните JSON-копию.</div>
            <button type="button" class="btn btn-block ${secureMode ? 'btn-soft' : 'btn-primary'}" data-action="set-pin">${ic('check')} Установить PIN-код</button>`}
     </div>
+    </div>
 
+    <div class="${pane('backup')}" data-pane="backup">
     <div class="card">
       <h3>Резервная копия</h3>
       <div class="small muted mb-12">${nativeBridge() ? 'Данные хранятся в этом приложении на телефоне.' : 'Данные лежат в этом браузере.'} Сохраните файл и отправьте его себе, чтобы не потерять при очистке или смене телефона.</div>
@@ -3550,9 +3633,10 @@ function viewSettings() {
       <button type="button" class="btn btn-soft btn-block mt-8" data-action="import-csv">${ic('upload')} Добавить из CSV</button>
       ${hasImportBackup() ? `<button type="button" class="btn btn-soft btn-block mt-8" data-action="undo-import">${ic('reset')} Отменить последний импорт</button>` : ''}
     </div>
+    </div>
 
     <button type="button" class="btn btn-danger btn-block" data-action="reset">${ic('reset')} Сбросить все данные</button>
-    <div class="small muted center mt-16">Версия 1.9 · Работает без интернета</div>`;
+    <div class="small muted center mt-16">Версия 1.10 · Работает без интернета</div>`;
 }
 
 /* ---------- Таймер отдыха ---------- */
@@ -4634,7 +4718,7 @@ function handleAction(action, el) {
       break;
 
     case 'new-workout': {
-      const nw = { id: uid(), date: dateStr(), notes: '', warmup: { done: [], items: [] }, items: [] };
+      const nw = { id: uid(), date: dateStr(), notes: '', warmup: { enabled: false, done: [], items: [] }, items: [] };
       data.workouts.push(nw);
       saveData();
       ui.workoutId = nw.id;
@@ -4846,6 +4930,17 @@ function handleAction(action, el) {
         render();
       });
       break;
+
+    case 'warmup-toggle': {
+      const target = ui.view === 'template' ? getTemplate(ui.templateId) : w;
+      if (!target) break;
+      const current = normalizeWarmup(target.warmup);
+      target.warmup = { ...current, enabled: !current.enabled };
+      saveData();
+      render();
+      toast(target.warmup.enabled ? 'Разминка включена' : 'Разминка выключена — данные сохранены', 'success');
+      break;
+    }
 
     case 'warmup-all':
     case 'warmup-clear': {
@@ -5114,10 +5209,46 @@ function handleAction(action, el) {
       break;
     }
 
+    case 'add-popular-one': {
+      const ex = catalogByName(el.dataset.name);
+      if (!ex || isCatalogDeclined(ex.name)) break;
+      if (data.exercises.some((x) => catalogNameKey(x.name) === catalogNameKey(ex.name))) {
+        toast('Такое упражнение уже есть');
+        break;
+      }
+      data.exercises.push({
+        id: uid(), name: ex.name, createdAt: dateStr(), type: ex.type || 'weight',
+        ...catalogFields(ex)
+      });
+      saveData();
+      render();
+      toast(`Добавлено: ${ex.name}`, 'success');
+      break;
+    }
+
+    case 'decline-popular': {
+      const ex = catalogByName(el.dataset.name);
+      if (!ex || isCatalogDeclined(ex.name)) break;
+      data.declinedExercises.push(catalogNameKey(ex.name));
+      saveData();
+      render();
+      toast(`«${ex.name}» больше не будет предлагаться`, 'success');
+      break;
+    }
+
+    case 'restore-popular': {
+      const key = catalogNameKey(el.dataset.name);
+      if (!data.declinedExercises.includes(key)) break;
+      data.declinedExercises = data.declinedExercises.filter((name) => name !== key);
+      saveData();
+      render();
+      toast('Упражнение возвращено в предложения', 'success');
+      break;
+    }
+
     case 'add-popular-exercises': {
-      const missing = EXERCISE_CATALOG.filter((e) =>
-        !data.exercises.some((x) => String(x.name).trim().toLowerCase() === e.name.toLowerCase()));
-      if (!missing.length) { toast('Все популярные упражнения уже в списке'); break; }
+      const missing = catalogMissing();
+      if (!missing.length) { toast('Все доступные популярные упражнения уже в списке'); break; }
       openModal({
         title: 'Популярные упражнения',
         body: `<p>Будет добавлено ${missing.length} упражнений с готовой разметкой мышц. Уже сохранённые названия не изменятся.</p>
@@ -5277,7 +5408,7 @@ function handleAction(action, el) {
     }
 
     case 'new-template':
-      data.templates.push({ id: uid(), name: 'Новый шаблон', warmup: { done: [], items: [] }, items: [] });
+      data.templates.push({ id: uid(), name: 'Новый шаблон', warmup: { enabled: false, done: [], items: [] }, items: [] });
       saveData();
       ui.templateId = data.templates[data.templates.length - 1].id;
       ui.view = 'template';
@@ -5648,6 +5779,12 @@ function handleAction(action, el) {
 
     case 'reload-app':
       location.reload();
+      break;
+
+    case 'settings-tab':
+      if (!SETTINGS_TABS.some((t) => t.id === el.dataset.tab)) break;
+      ui.settingsTab = el.dataset.tab;
+      render();
       break;
 
     case 'comparison-mode':
