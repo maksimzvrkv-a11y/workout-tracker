@@ -1,0 +1,32 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#2563eb">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="default">
+  <meta name="apple-mobile-web-app-title" content="Тренировки">
+  <meta name="description" content="Дневник тренировок: упражнения, подходы, веса и прогресс. Работает офлайн.">
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="icon" href="icon.svg" type="image/svg+xml">
+  <link rel="apple-touch-icon" sizes="180x180" href="icon-180.png">
+  <title>Дневник тренировок</title>
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <div id="timer-banner" class="timer-banner hidden" role="status" aria-live="polite"></div>
+
+  <main id="app"></main>
+
+  <nav id="bottom-nav" class="bottom-nav" aria-label="Главная навигация"></nav>
+
+  <div id="modal-root"></div>
+  <div id="toast-root" class="toast-root" aria-live="polite"></div>
+  <input type="file" id="import-file" accept="application/json,.json" hidden>
+  <input type="file" id="import-csv-file" accept=".csv,text/csv,text/plain" hidden>
+  <input type="file" id="measurement-photo-file" accept="image/png,image/jpeg,image/webp,image/gif" hidden>
+
+  <script src="app.js" defer></script>
+</body>
+</html>
