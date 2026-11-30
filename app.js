@@ -106,10 +106,33 @@ const THEME_IDS = new Set(THEMES.map((t) => t.id));
 
 const EXERCISE_TYPES = [
   { id: 'weight', label: 'С весом' },
-  { id: 'bodyweight', label: 'Без веса (свои повторения)' },
+  { id: 'bodyweight', label: 'С весом тела (можно добавить пояс/блин)' },
   { id: 'timed', label: 'На время (секунды)' },
   { id: 'cardio', label: 'Кардио (минуты)' }
 ];
+
+// Оборудование нужно, чтобы быстро найти замену, когда тренажёр занят.
+// id хранится в библиотеке, подписи — только в интерфейсе.
+const EQUIPMENT = [
+  { id: 'any', label: 'Любое' },
+  { id: 'barbell', label: 'Штанга' },
+  { id: 'dumbbell', label: 'Гантели' },
+  { id: 'machine', label: 'Тренажёр' },
+  { id: 'cable', label: 'Блок' },
+  { id: 'bodyweight', label: 'Свой вес' },
+  { id: 'band', label: 'Резинка' },
+  { id: 'cardio', label: 'Кардио' }
+];
+
+// Профиль кардио: равномерная работа, интервалы или подъёмы.
+const CARDIO_PROFILES = [
+  { id: 'steady', label: 'Ровно' },
+  { id: 'intervals', label: 'Интервалы' },
+  { id: 'hills', label: 'Подъёмы' }
+];
+function cardioProfileLabel(id) {
+  return CARDIO_PROFILES.find((p) => p.id === id)?.label || '';
+}
 
 // Словарь для автоматической разметки старых и новых названий.
 // Порядок важен: более конкретные шаблоны идут первыми.
@@ -245,6 +268,19 @@ const EXERCISE_CATALOG = [
   { name: 'Плавание', groups: ['lats', 'rhomboids', 'traps', 'rear_delt'], primaries: ['lats', 'rear_delt'], type: 'cardio', durationSec: 600 }
 ];
 
+function guessEquipment(name, type = 'weight') {
+  const s = String(name || '').toLowerCase();
+  if (itemType({ type }) === 'cardio') return 'cardio';
+  if (/резин|эспандер|band/i.test(s)) return 'band';
+  if (/блок|кроссовер|канат/i.test(s)) return 'cable';
+  if (/тренаж[её]р|жим ног|педаль/i.test(s)) return 'machine';
+  if (/штанга|гриф|штанг/i.test(s)) return 'barbell';
+  if (/гантел/i.test(s)) return 'dumbbell';
+  if (/подтяг|отжима|плаунк|скручиван|выпад|присед с весом тела|свой вес/i.test(s)) return 'bodyweight';
+  return 'any';
+}
+EXERCISE_CATALOG.forEach((e) => { e.equipment = e.equipment || guessEquipment(e.name, e.type); });
+
 // Разминка перед основной тренировкой: суставы, мышцы и сухожилия.
 // Длительность их тоже задаётся в секундах и показывается как «N мин».
 const WARMUP_CATALOG = [
@@ -277,7 +313,8 @@ function catalogMissing() {
 function catalogFields(ex) {
   return {
     groups: [...ex.groups], primaries: [...ex.primaries],
-    primary: ex.primaries[0] || null, groupsManual: false
+    primary: ex.primaries[0] || null, groupsManual: false,
+    equipment: guessEquipment(ex.name, ex.type)
   };
 }
 
@@ -476,6 +513,8 @@ function defaults() {
       reminderEnabled: false, reminderTime: '19:00', lastReminderDate: null,
       // last — ближайшая предыдущая тренировка; same_weekday — тот же день прошлой недели.
       comparisonMode: 'last',
+      // Свой вес нужен для относительной силы в подтягиваниях/отжиманиях.
+      bodyWeightKg: null,
       autoBackup: true, lastBackupAt: null
     },
     // План живёт внутри data: попадает в JSON и в шифрованный контейнер.
@@ -496,6 +535,12 @@ function defaults() {
     // Названия popular-упражнений, которые пользователь не хочет видеть.
     // Хранятся в данных: попадают в JSON/шифрование и не возвращаются при повторном добавлении каталога.
     declinedExercises: [],
+    // Показывать ли блок popular-упражнений на экране «Мои упражнения».
+    // Хранится рядом с declinedExercises: переживает перезапуск и бэкап.
+    showPopularExercises: true,
+    // Избранное и недавние упражнения для быстрого выбора в «Прогрессе».
+    favoriteExercises: [],
+    recentExerciseKeys: [],
     exercises: [],
     templates: [],
     workouts: []
@@ -514,6 +559,9 @@ function normalizeData(raw) {
   d.settings.autoBackup = d.settings.autoBackup === true;
   d.settings.rirTipSeen = d.settings.rirTipSeen === true;
   d.settings.comparisonMode = d.settings.comparisonMode === 'same_weekday' ? 'same_weekday' : 'last';
+  const bodyWeight = num(d.settings.bodyWeightKg);
+  d.settings.bodyWeightKg = bodyWeight !== null && bodyWeight > 0
+    ? Math.min(500, Math.round(bodyWeight * 10) / 10) : null;
 
   // План: без bump схемы — normalizeData подтягивает поля для старых копий данных.
   const plan = { ...base.plan, ...((raw && raw.plan) || {}) };
@@ -617,6 +665,11 @@ function normalizeData(raw) {
   d.declinedExercises = [...new Set(declined
     .map((name) => String(name || '').trim().toLowerCase())
     .filter((name) => name && EXERCISE_CATALOG.some((e) => e.name.toLowerCase() === name)))];
+  d.showPopularExercises = raw?.showPopularExercises === false ? false : true;
+  const keyList = (value) => Array.isArray(value)
+    ? [...new Set(value.map((v) => String(v || '').trim()).filter(Boolean))].slice(0, 30) : [];
+  d.favoriteExercises = keyList(raw?.favoriteExercises);
+  d.recentExerciseKeys = keyList(raw?.recentExerciseKeys);
 
   d.exercises = Array.isArray(raw?.exercises) ? raw.exercises : [];
   d.templates = Array.isArray(raw?.templates) ? raw.templates : [];
@@ -641,6 +694,8 @@ function normalizeData(raw) {
     e.primaries = normalizePrimaries(exercisePrimaries, e.groups);
     e.primary = e.primaries[0] || null;
     e.type = itemType(e);
+    e.equipment = EQUIPMENT.some((x) => x.id === e.equipment)
+      ? e.equipment : guessEquipment(e.name, e.type);
   });
 
   d.workouts.forEach((w) => {
@@ -668,6 +723,8 @@ function normalizeData(raw) {
       it.primary = g.primary;
       // Только явный выбор пользователя; пустой список сам по себе — не «Без группы».
       it.groupsManual = it.groupsManual === true;
+      it.equipment = EQUIPMENT.some((x) => x.id === it.equipment)
+        ? it.equipment : guessEquipment(it.name, it.type);
       normalizeSuperset(it);
       it.sets = Array.isArray(it.sets) ? it.sets : [];
       it.sets.forEach((s) => {
@@ -678,6 +735,10 @@ function normalizeData(raw) {
         s.durationSec = Number.isFinite(s.durationSec) ? Math.max(0, Math.round(s.durationSec)) : null;
         s.speedKmh = num(s.speedKmh);
         s.inclinePct = num(s.inclinePct);
+        s.distanceKm = num(s.distanceKm);
+        s.paceSecPerKm = num(s.paceSecPerKm);
+        s.profile = CARDIO_PROFILES.some((p) => p.id === s.profile) ? s.profile : 'steady';
+        s.goal = normalizeGoal(s.goal);
         s.tag = s.tag || 'normal';
       });
     });
@@ -698,6 +759,8 @@ function normalizeData(raw) {
       it.primaries = g.primaries;
       it.primary = g.primary;
       it.groupsManual = it.groupsManual === true;
+      it.equipment = EQUIPMENT.some((x) => x.id === it.equipment)
+        ? it.equipment : guessEquipment(it.name, it.type);
       normalizeSuperset(it);
       it.sets = Array.isArray(it.sets) ? it.sets : [];
       it.sets.forEach((s) => {
@@ -708,6 +771,10 @@ function normalizeData(raw) {
         s.durationSec = Number.isFinite(s.durationSec) ? Math.max(0, Math.round(s.durationSec)) : null;
         s.speedKmh = num(s.speedKmh);
         s.inclinePct = num(s.inclinePct);
+        s.distanceKm = num(s.distanceKm);
+        s.paceSecPerKm = num(s.paceSecPerKm);
+        s.profile = CARDIO_PROFILES.some((p) => p.id === s.profile) ? s.profile : 'steady';
+        s.goal = normalizeGoal(s.goal);
         s.tag = s.tag || 'normal';
       });
     });
@@ -1226,15 +1293,22 @@ const ui = {
   templateId: null,
   exerciseFilter: '',
   exerciseGroupFilter: 'all',
+  exerciseEquipmentFilter: 'all',
+  workoutSearch: '',
   pickerGroupFilter: 'all',
   progressGroupFilter: 'all',
+  progressExerciseSearch: '',
+  progressPickerMode: 'recent',
   progressTab: 'history',
   progressExerciseId: null,
   chartMetric: 'max',
   measurementMetric: 'weight',
   measurementType: 'weight',
   editingMeasurementId: null,
-  settingsTab: 'theme'
+  settingsTab: 'theme',
+  expandedExerciseGroups: new Set(),
+  popularPanelOpen: false,
+  muscleVolumeOpen: false
 };
 
 // Вкладки Настроек повторяют названия уже существующих разделов.
@@ -1387,9 +1461,10 @@ const SET_TAGS = [
 // CSV — таблица подходов: одна строка = один подход. Разделитель «;» удобен
 // для русской версии Excel, где десятичная запятая не конфликтует с колонками.
 const CSV_COLUMNS = [
-  'date', 'exercise', 'type', 'groups', 'primary_groups', 'primary_group', 'weight', 'reps',
+  'date', 'exercise', 'exercise_id', 'type', 'groups', 'primary_groups', 'primary_group', 'weight', 'reps',
   'set_duration_sec', 'tag', 'rest_sec', 'item_note', 'workout_note', 'duration_sec',
-  'started_at', 'finished_at', 'rir', 'speed_kmh', 'incline_pct'
+  'started_at', 'finished_at', 'rir', 'speed_kmh', 'incline_pct',
+  'distance_km', 'pace_sec_per_km', 'cardio_profile', 'equipment'
 ];
 
 function normalizeGroups(value) {
@@ -1523,6 +1598,53 @@ function groupSummary(workout, compact = false) {
   ).join('')}</div>`;
 }
 
+function muscleVolumeBodyHtml(w) {
+  const rows = workoutGroupVolume(w).sort((a, b) =>
+    b.weightedVolume - a.weightedVolume || b.weightedSets - a.weightedSets ||
+    groupOrder(a.id) - groupOrder(b.id));
+  const maxVolume = Math.max(0, ...rows.map((r) => r.weightedVolume));
+  const maxSets = Math.max(0, ...rows.map((r) => r.weightedSets));
+  return `
+    <div class="muscle-volume-list">
+      ${rows.map((r) => {
+        // Если тоннажа нет (своё тело, время), полоска показывает подходы.
+        const pct = maxVolume > 0
+          ? Math.round(r.weightedVolume / maxVolume * 100)
+          : maxSets > 0 ? Math.round(r.weightedSets / maxSets * 100) : 0;
+        return `
+        <div class="group-stat muscle-volume-row">
+          <div class="row-between">
+            <span class="muscle-chip">${esc(r.label)}</span>
+            <span class="small muted">${fmtNum(r.weightedVolume)} кг · ${fmtNum(r.weightedSets)} подх.</span>
+          </div>
+          <div class="group-bar"><span style="width:${Math.max(2, pct)}%"></span></div>
+        </div>`;
+      }).join('')}
+    </div>
+    <div class="small muted mt-8">Основная мышца получает полный объём, второстепенные — половину. Кардио в силовой объём не входит, упражнения на время считаются подходами.</div>`;
+}
+
+function workoutMuscleVolumeCard(w) {
+  const rows = workoutGroupVolume(w);
+  if (!rows.length) return '';
+  return `
+    <details class="card muscle-volume-card mt-12" id="workout-muscle-volume" ${ui.muscleVolumeOpen ? 'open' : ''}>
+      <summary>
+        <span class="card-title">Объём по мышцам</span>
+        <span class="small muted">${rows.length} ${plural(rows.length, ['группа', 'группы', 'групп'])}</span>
+      </summary>
+      <div id="workout-muscle-volume-body">${muscleVolumeBodyHtml(w)}</div>
+    </details>`;
+}
+
+// Правка веса/повторений меняет только тело карточки: поле ввода не должно
+// отсоединяться от документа, иначе сломаются change и автоотдых.
+function refreshWorkoutMuscleVolume(w) {
+  if (ui.view !== 'workout' || getWorkout(ui.workoutId) !== w) return;
+  const body = $('#workout-muscle-volume-body');
+  if (body) body.innerHTML = muscleVolumeBodyHtml(w);
+}
+
 function groupFilterChips(current, action) {
   const options = [{ id: 'all', label: 'Все' }, ...MUSCLE_GROUPS, UNGROUPED];
   return `<div class="group-filter">${options.map((g) => `
@@ -1611,6 +1733,9 @@ function itemType(it) {
   return EXERCISE_TYPES.some((t) => t.id === it?.type) ? it.type : 'weight';
 }
 function isWeightType(it) { return itemType(it) === 'weight'; }
+function isBodyweightType(it) { return itemType(it) === 'bodyweight'; }
+// Прогрессия считается и для веса, и для добавленного веса (пояс, блин).
+function isProgressiveType(it) { return isWeightType(it) || isBodyweightType(it); }
 
 // Суперсет — пара упражнений со общим отдыхом. Ссылка идёт на id напарника,
 // поэтому при копировании тренировки достаточно перестроить id самих упражнений.
@@ -1659,7 +1784,9 @@ function cloneItemsWithSupersets(items) {
 }
 
 // Единый путь создания тренировки из шаблона: обычный старт и старт из плана.
-function workoutFromTemplate(tpl, extra = {}, blankValues = false) {
+// Шаблон хранит цель, тренировка — только факт. Значения шаблона уходят в goal
+// и показываются плейсхолдерами, поэтому новая тренировка всегда пустая.
+function workoutFromTemplate(tpl, extra = {}) {
   return {
     id: uid(),
     date: dateStr(),
@@ -1670,22 +1797,26 @@ function workoutFromTemplate(tpl, extra = {}, blankValues = false) {
       exerciseId: it.exerciseId || null,
       name: it.name,
       type: itemType(it),
+      equipment: exerciseEquipment(it),
       note: it.note || '',
       restSeconds: it.restSeconds ?? null,
       ...groupFieldsFor(it),
       supersetId: it.supersetId || null,
       supersetSlot: it.supersetSlot || null,
-      // План стартует с пустого дневника: целевые повторения шаблона не должны
-      // считаться выполненной тренировкой и сдвигать ротацию.
       sets: (it.sets && it.sets.length ? it.sets : [blankSet(itemType(it))])
         .map((s) => ({
-          id: uid(), weight: blankValues ? '' : (s.weight ?? ''),
-          reps: blankValues ? '' : (s.reps ?? ''),
+          id: uid(),
+          weight: '', reps: '', rir: '',
+          durationSec: itemType(it) === 'timed' || itemType(it) === 'cardio' ? '' : null,
+          speedKmh: itemType(it) === 'cardio' ? '' : null,
+          inclinePct: itemType(it) === 'cardio' ? '' : null,
+          distanceKm: null, paceSecPerKm: null, profile: itemType(it) === 'cardio' ? 'steady' : null,
           // RIR относится к конкретной попытке: в новую тренировку он не переносится.
-          rir: '',
-          durationSec: blankValues && (itemType(it) === 'timed' || itemType(it) === 'cardio') ? '' : (s.durationSec ?? null),
-          speedKmh: blankValues && itemType(it) === 'cardio' ? '' : (s.speedKmh ?? null),
-          inclinePct: blankValues && itemType(it) === 'cardio' ? '' : (s.inclinePct ?? null),
+          goal: normalizeGoal({
+            weight: s.weight, reps: s.reps, durationSec: s.durationSec,
+            speedKmh: s.speedKmh, inclinePct: s.inclinePct,
+            distanceKm: s.distanceKm, paceSecPerKm: s.paceSecPerKm, profile: s.profile
+          }),
           tag: setTag(s)
         }))
     })))
@@ -1781,8 +1912,23 @@ function blankSet(type = 'weight') {
     durationSec: t === 'timed' || cardio ? '' : null,
     speedKmh: cardio ? '' : null,
     inclinePct: cardio ? '' : null,
+    distanceKm: null,
+    paceSecPerKm: null,
+    profile: cardio ? 'steady' : null,
+    goal: null,
     tag: 'normal'
   };
+}
+
+// Цель из шаблона лежит отдельно от факта: в тренировке это только плейсхолдер.
+function normalizeGoal(value) {
+  if (!value || typeof value !== 'object') return null;
+  const goal = {};
+  ['weight', 'reps', 'durationSec', 'speedKmh', 'inclinePct', 'distanceKm', 'paceSecPerKm'].forEach((k) => {
+    if (value[k] !== undefined && value[k] !== null && value[k] !== '') goal[k] = value[k];
+  });
+  if (CARDIO_PROFILES.some((p) => p.id === value.profile)) goal.profile = value.profile;
+  return Object.keys(goal).length ? goal : null;
 }
 function isWarmup(s) { return setTag(s) === 'warmup'; }
 function setVolume(s, type = 'weight') {
@@ -1858,8 +2004,7 @@ function lastItemFor(key, excludeWorkoutId, beforeDate) {
 function lastSetFor(key, excludeWorkoutId, beforeDate) {
   const item = lastItemFor(key, excludeWorkoutId, beforeDate);
   if (!item) return null;
-  const sets = item.sets.filter((s) => !isWarmup(s) &&
-    ((num(s.weight) ?? 0) > 0 || (num(s.reps) ?? 0) > 0));
+  const sets = item.sets.filter((s) => !isWarmup(s) && setHasValue(s));
   return sets.length ? sets[sets.length - 1] : null;
 }
 
@@ -1867,9 +2012,7 @@ function workoutHasData(w) {
   if (String(w.notes || '').trim()) return true;
   if (w.warmup?.enabled && ((w.warmup.done || []).length || (w.warmup.items || []).length)) return true;
   return (w.items || []).some((it) =>
-    String(it.note || '').trim() || it.sets.some((s) =>
-      (num(s.weight) ?? 0) > 0 || (num(s.reps) ?? 0) > 0 ||
-      (num(s.durationSec) ?? 0) > 0));
+    String(it.note || '').trim() || it.sets.some(setHasValue));
 }
 
 function pruneEmptyWorkouts() {
@@ -2040,8 +2183,7 @@ function roundWeight(n) { return Math.round((Number(n) + Number.EPSILON) / 2.5) 
 function reducedWeight(n) { return Math.max(2.5, roundWeight(Number(n) * 0.9)); }
 
 function workingSets(item) {
-  return (item?.sets || []).filter((s) => !isWarmup(s) &&
-    ((num(s.weight) ?? 0) > 0 || (num(s.reps) ?? 0) > 0 || (num(s.durationSec) ?? 0) > 0));
+  return (item?.sets || []).filter((s) => !isWarmup(s) && setHasValue(s));
 }
 
 function planMissStreak(key, excludeWorkoutId, beforeDate, range) {
@@ -2059,10 +2201,11 @@ function planMissStreak(key, excludeWorkoutId, beforeDate, range) {
 }
 
 function progressionFor(item, workout) {
-  if (!item || !isWeightType(item)) return null;
+  if (!item || !isProgressiveType(item)) return null;
   const key = exerciseKey(item);
   const prevItem = lastItemFor(key, workout?.id, workout?.date);
-  const prevSets = workingSets(prevItem).filter((s) => (num(s.weight) ?? 0) > 0);
+  const prevSets = workingSets(prevItem).filter((s) => isBodyweightType(item)
+    ? (num(s.reps) ?? 0) > 0 : (num(s.weight) ?? 0) > 0);
   if (!prevSets.length) return null;
 
   const range = planRange(key);
@@ -2086,10 +2229,12 @@ function progressionFor(item, workout) {
     note = `Доберите ${range.min} повт. во всех подходах, вес не меняем`;
   }
 
-  const prevText = prevSets.map((s) => `${fmtNum(s.weight)}×${fmtNum(s.reps)}`).join(' · ');
+  const bwFlag = isBodyweightType(item);
+  const prevText = prevSets.map((s) => `${bwFlag ? '+' : ''}${fmtNum(s.weight)}×${fmtNum(s.reps)}`).join(' · ');
   return {
     key, prevText, weight, suggested, range, misses, note,
-    text: `Сегодня ${fmtNum(suggested)} × ${range.min}–${range.max} · ${note}`
+    bodyweight: bwFlag,
+    text: `Сегодня ${bwFlag ? '+' : ''}${fmtNum(suggested)} кг × ${range.min}–${range.max} · ${note}`
   };
 }
 
@@ -2419,8 +2564,36 @@ function updateCard() {
 }
 
 function viewWorkouts() {
-  const workouts = data.workouts.filter(workoutHasData)
-    .sort((a, b) => b.date.localeCompare(a.date));
+  const q = ui.workoutSearch.trim().toLowerCase();
+  const workouts = data.workouts.filter((w) => {
+    if (!workoutHasData(w)) return false;
+    if (!q) return true;
+    const haystack = [dayLabel(w.date), w.date, w.notes || '',
+      ...w.items.map((it) => it.name)].join(' ').toLowerCase();
+    return haystack.includes(q);
+  }).sort((a, b) => b.date.localeCompare(a.date));
+
+  const months = new Map();
+  workouts.forEach((w) => {
+    const key = monthKey(w.date);
+    if (!months.has(key)) months.set(key, []);
+    months.get(key).push(w);
+  });
+
+  const card = (w) => `
+    <div class="card clickable" data-action="open-workout" data-id="${w.id}">
+      <div class="row-between">
+        <div class="grow">
+          <div class="card-title">${esc(dayLabel(w.date))}</div>
+          <div class="card-sub">${w.items.length} ${plural(w.items.length, ['упражнение', 'упражнения', 'упражнений'])} · ${setsCount(w)} ${plural(setsCount(w), ['подход', 'подхода', 'подходов'])} · Объём ${fmtNum(workoutVolume(w))} кг${workoutDuration(w) ? ` · ${durationText(workoutDuration(w))}` : ''}</div>
+          ${groupSummary(w, true)}
+        </div>
+        <button type="button" class="icon-btn sm danger" data-action="delete-workout" data-id="${w.id}" aria-label="Удалить тренировку">${ic('trash', 'sm')}</button>
+      </div>
+      ${w.notes ? `<div class="small muted mt-8">${esc(w.notes)}</div>` : ''}
+      <button type="button" class="btn btn-soft btn-sm mt-8" data-action="repeat-workout" data-id="${w.id}">${ic('copy', 'sm')} Повторить тренировку</button>
+    </div>`;
+
   return `
     <div class="page-head">
       <div><h1>Тренировки</h1><div class="small muted">Всё хранится только на этом телефоне</div></div>
@@ -2429,25 +2602,17 @@ function viewWorkouts() {
     ${installHintCard()}
     <button type="button" class="btn btn-primary btn-block" data-action="new-workout">${ic('plus')} Новая тренировка</button>
     <button type="button" class="btn btn-soft btn-block mt-8" data-action="pick-template">${ic('layers')} Начать из шаблона</button>
+    <input type="search" id="history-search" data-focus-key="history-search" class="mt-12" placeholder="Поиск по дате, упражнению или заметке" value="${esc(ui.workoutSearch)}" aria-label="Поиск тренировок">
+    <div class="small muted mt-8">${workouts.length} ${plural(workouts.length, ['тренировка', 'тренировки', 'тренировок'])}${q ? ' найдено' : ''} · сгруппировано по месяцам</div>
 
     <div class="mt-16">
-      ${workouts.length ? workouts.map((w) => `
-        <div class="card clickable" data-action="open-workout" data-id="${w.id}">
-          <div class="row-between">
-            <div class="grow">
-              <div class="card-title">${esc(dayLabel(w.date))}</div>
-              <div class="card-sub">${w.items.length} ${plural(w.items.length, ['упражнение', 'упражнения', 'упражнений'])} · ${setsCount(w)} ${plural(setsCount(w), ['подход', 'подхода', 'подходов'])} · Объём ${fmtNum(workoutVolume(w))} кг${workoutDuration(w) ? ` · ${durationText(workoutDuration(w))}` : ''}</div>
-              ${groupSummary(w, true)}
-            </div>
-            <button type="button" class="icon-btn sm danger" data-action="delete-workout" data-id="${w.id}" aria-label="Удалить тренировку">${ic('trash', 'sm')}</button>
-          </div>
-          ${w.notes ? `<div class="small muted mt-8">${esc(w.notes)}</div>` : ''}
-          <button type="button" class="btn btn-soft btn-sm mt-8" data-action="repeat-workout" data-id="${w.id}">${ic('copy', 'sm')} Повторить тренировку</button>
-        </div>`).join('') : `
+      ${workouts.length ? [...months.entries()].map(([month, list]) => `
+        <h3 class="section-title">${esc(monthLabel(month))} <span class="muted">· ${list.length}</span></h3>
+        ${list.map(card).join('')}`).join('') : `
         <div class="empty">
           ${ic('dumbbell')}
-          <div>Пока нет тренировок</div>
-          <div class="small mt-8">Нажмите «Новая тренировка», чтобы начать</div>
+          <div>${q ? 'Ничего не найдено' : 'Пока нет тренировок'}</div>
+          <div class="small mt-8">${q ? 'Попробуйте другой запрос' : 'Нажмите «Новая тренировка», чтобы начать'}</div>
         </div>`}
     </div>`;
 }
@@ -2547,6 +2712,33 @@ function warmupBlockHtml(host, template = false) {
     </section>`;
 }
 
+function workoutDurationCardHtml(w) {
+  return `
+    <div class="row-between">
+      <div>
+        <div class="card-title">Длительность</div>
+        <div class="small muted">${!w.startedAt
+          ? 'Отсчёт начнётся с первого подхода'
+          : w.finishedAt
+            ? `${timeLabel(w.startedAt)} — ${timeLabel(w.finishedAt)} · ${durationText(workoutDuration(w))}`
+            : `Начато в ${timeLabel(w.startedAt)} · идёт ${durationText(workoutDuration(w))}`}</div>
+      </div>
+      ${!w.startedAt
+        ? `<button type="button" class="btn btn-soft btn-sm" data-action="workout-start">${ic('play', 'sm')} Начать</button>`
+        : w.finishedAt
+          ? `<button type="button" class="btn btn-ghost btn-sm" data-action="workout-reset">Сбросить</button>`
+          : `<button type="button" class="btn btn-primary btn-sm" data-action="workout-finish">${ic('check', 'sm')} Завершить</button>`}
+    </div>`;
+}
+
+// Обновляем только карточку времени: полный render во время ввода отсоединяет
+// поле от документа и ломает change/автоотдых.
+function refreshWorkoutDurationCard(w) {
+  if (ui.view !== 'workout' || getWorkout(ui.workoutId) !== w) return;
+  const card = $('#workout-duration-card');
+  if (card) card.innerHTML = workoutDurationCardHtml(w);
+}
+
 function viewWorkout() {
   const w = getWorkout(ui.workoutId);
   if (!w) { ui.view = 'workouts'; return viewWorkouts(); }
@@ -2558,26 +2750,11 @@ function viewWorkout() {
       <button type="button" class="icon-btn" data-action="rir-help" aria-label="Что такое RIR" title="Что такое RIR">${ic('info')}</button>
       <button type="button" class="icon-btn" data-action="delete-workout" data-id="${w.id}" aria-label="Удалить тренировку">${ic('trash')}</button>
     </div>
-    <div class="card mt-12">
-      <div class="row-between">
-        <div>
-          <div class="card-title">Длительность</div>
-          <div class="small muted">${!w.startedAt
-            ? 'Отсчёт ещё не начат'
-            : w.finishedAt
-              ? `${timeLabel(w.startedAt)} — ${timeLabel(w.finishedAt)} · ${durationText(workoutDuration(w))}`
-              : `Начато в ${timeLabel(w.startedAt)} · идёт ${durationText(workoutDuration(w))}`}</div>
-        </div>
-        ${!w.startedAt
-          ? `<button type="button" class="btn btn-soft btn-sm" data-action="workout-start">${ic('play', 'sm')} Начать</button>`
-          : w.finishedAt
-            ? `<button type="button" class="btn btn-ghost btn-sm" data-action="workout-reset">Сбросить</button>`
-            : `<button type="button" class="btn btn-primary btn-sm" data-action="workout-finish">${ic('check', 'sm')} Завершить</button>`}
-      </div>
-    </div>
+    <div class="card mt-12" id="workout-duration-card">${workoutDurationCardHtml(w)}</div>
     ${rirTipCard(w)}
     ${workoutSummaryCard(w)}
     ${groupSummary(w)}
+    ${workoutMuscleVolumeCard(w)}
 
     <label class="field"><span>Дата</span><input type="date" data-field="workout-date" data-id="${w.id}" value="${w.date}"></label>
     <label class="field"><span>Заметка к тренировке</span><textarea data-field="workout-note" data-id="${w.id}" placeholder="Настроение, самочувствие, план...">${esc(w.notes)}</textarea></label>
@@ -2594,33 +2771,33 @@ function viewWorkout() {
         const prevSets = prevItem ? prevItem.sets.filter((s) => !isWarmup(s) &&
           ((num(s.weight) ?? 0) > 0 || (num(s.reps) ?? 0) > 0 ||
             (num(s.durationSec) ?? 0) > 0)) : [];
-        const hintText = prevSets.map((s) => {
-          if (type === 'cardio') return setHint(s, type);
-          if (type === 'timed') return withRir(`${fmtNum(s.durationSec)} сек × ${fmtNum(s.reps)}`, s);
-          if (type === 'bodyweight') return withRir(`${fmtNum(s.reps)} повт.`, s);
-          return withRir(`${fmtNum(s.weight)}×${fmtNum(s.reps)}`, s);
-        }).join(' · ');
+        const hintText = prevSets.map((s) => setHint(s, type)).join(' · ');
         const prog = progressionFor(it, w);
         return `
         <div class="exercise-block">
-          <div class="row-between">
-            <div class="grow"><h3 class="mb-0">${esc(it.name)}</h3></div>
-            <button type="button" class="icon-btn sm" data-action="move-item-up" data-id="${it.id}" aria-label="Выше" title="Выше">${ic('up', 'sm')}</button>
-            <button type="button" class="icon-btn sm" data-action="move-item-down" data-id="${it.id}" aria-label="Ниже" title="Ниже">${ic('down', 'sm')}</button>
-            <button type="button" class="icon-btn sm ${it.supersetId ? 'btn-primary' : ''}" data-action="superset" data-id="${it.id}" aria-label="Суперсет" title="Суперсет">${ic('link', 'sm')}</button>
-            <button type="button" class="icon-btn sm" data-action="edit-item-groups" data-id="${it.id}" aria-label="Группы мышц">${ic('layers', 'sm')}</button>
-            <button type="button" class="icon-btn sm" data-action="remove-exercise" data-id="${it.id}" aria-label="Убрать упражнение">${ic('trash', 'sm')}</button>
+          <h3 class="exercise-title mb-0">${esc(it.name)}</h3>
+          <div class="row wrap item-actions mt-8">
+            <button type="button" class="icon-btn sm" data-action="find-replacement" data-id="${it.id}" aria-label="Найти замену" title="Занято? Найти замену">${ic('reset', 'sm')}</button>
+            <button type="button" class="icon-btn sm" data-action="toggle-favorite" data-key="${esc(key)}" aria-label="В избранное" title="В избранное">${data.favoriteExercises.includes(key) ? '★' : '☆'}</button>
+            ${it.supersetId ? `<button type="button" class="icon-btn sm btn-primary" data-action="superset" data-id="${it.id}" aria-label="Разъединить суперсет" title="Разъединить суперсет">${ic('link', 'sm')}</button>` : ''}
+            <button type="button" class="btn btn-soft btn-sm item-more-btn" data-action="item-more" data-id="${it.id}" aria-label="Ещё действия" title="Ещё действия">⋯ Ещё</button>
           </div>
           <div class="row wrap mt-8">${it.supersetId ? `<span class="muscle-chip">Суперсет ${it.supersetSlot === 'B' ? 'B' : 'A'} · общий отдых</span>` : ''}${groupChips(itemGroups(it), itemPrimaries(it))}</div>
           ${hintText ? `<div class="prev-hint">${comparisonMode() === 'same_weekday'
             ? `Прошлую неделю${ref ? ` (${fmtDate(ref.date)})` : ''}:`
             : 'Прошлый раз:'} ${esc(hintText)}${type === 'weight' ? ' кг' : ''}</div>` : ''}
           ${prog ? `<div class="progress-hint ${prog.suggested !== prog.weight ? 'changed' : ''}">${esc(prog.text)}</div>` : ''}
+          <div class="row wrap mt-8">
+            ${prog ? `<button type="button" class="btn btn-soft btn-sm" data-action="apply-progression" data-id="${it.id}">${ic('check', 'sm')} Принять ${prog.bodyweight ? '+' : ''}${fmtNum(prog.suggested)} кг</button>` : ''}
+            ${prevSets.length ? `<button type="button" class="btn btn-soft btn-sm" data-action="fill-previous" data-id="${it.id}">${ic('copy', 'sm')} Подставить прошлый раз</button>` : ''}
+          </div>
           <div class="small muted mt-8">${type === 'cardio'
-            ? 'Кардио: длительность в минутах, без веса и повторений. Объём не считается.'
+            ? 'Кардио: длительность в минутах, скорость, дистанция, темп и профиль. Объём не считается.'
             : type === 'weight'
               ? `Объём: ${fmtNum(itemVolume(it))} кг`
-              : type === 'bodyweight' ? 'Упражнение без веса — считаются повторения' : 'Упражнение на время — объём не считается'}</div>
+              : type === 'bodyweight'
+                ? `Вес тела${data.settings.bodyWeightKg ? ` ${fmtNum(data.settings.bodyWeightKg)} кг` : ''} + добавление (пояс, блин). Относительная сила — в графике «Прогресс».`
+                : 'Упражнение на время — объём не считается'}</div>
           <input type="text" class="mt-8" data-field="item-note" data-id="${it.id}" value="${esc(it.note)}" placeholder="Заметка к упражнению">
           <label class="field mt-8"><span>Отдых после подхода</span>
             <select class="inline-input" data-field="item-rest" data-id="${it.id}" aria-label="Время отдыха для упражнения">
@@ -2629,30 +2806,40 @@ function viewWorkout() {
               ${it.restSeconds && !REST_OPTIONS.includes(Number(it.restSeconds)) ? `<option value="${it.restSeconds}" selected>${esc(String(it.restSeconds))} сек</option>` : ''}
             </select>
           </label>
-          <div class="set-head mt-8 ${type === 'cardio' ? 'cardio-head' : ''}"><span>№</span><span>${type === 'cardio' ? 'Минуты' : type === 'timed' ? 'Время, сек' : type === 'bodyweight' ? 'Без веса' : 'Вес, кг'}</span><span>${type === 'cardio' ? 'Скорость, км/ч' : 'Повт.'}</span><span>${type === 'cardio' ? 'Наклон, %' : 'RIR'}</span><span></span><span></span></div>
+          <div class="set-head mt-8 ${type === 'cardio' ? 'cardio-head' : ''}"><span>№</span><span>${type === 'cardio' ? 'Минуты' : type === 'timed' ? 'Время, сек' : type === 'bodyweight' ? 'Добавление, кг' : 'Вес, кг'}</span><span>${type === 'cardio' ? 'Скорость, км/ч' : 'Повт.'}</span><span>${type === 'cardio' ? 'Наклон, %' : 'RIR'}</span><span></span><span></span></div>
           ${it.sets.map((s, i) => {
             const type = itemType(it);
             const cardio = type === 'cardio';
             const isPR = isWeightType(it) && !isWarmup(s) && oneRepMax(s) > 0 &&
               oneRepMax(s) > bestOtherOneRep(key, s.id) + 0.001;
+            const goal = s.goal || {};
+            const weightPlaceholder = prog ? fmtNum(prog.suggested)
+              : (goal.weight !== undefined ? fmtNum(goal.weight) : '0');
+            const repsPlaceholder = goal.reps !== undefined ? esc(String(goal.reps))
+              : (prog ? fmtNum(prog.range.min) : '0');
             const firstInput = cardio
-              ? `<input type="text" inputmode="decimal" data-field="duration-min" data-id="${s.id}" data-item="${it.id}" value="${esc(fmtMinutes(s.durationSec))}" placeholder="10" data-focus-key="d-${s.id}" aria-label="Длительность в минутах">`
+              ? `<input type="text" inputmode="decimal" data-field="duration-min" data-id="${s.id}" data-item="${it.id}" value="${esc(fmtMinutes(s.durationSec))}" placeholder="${goal.durationSec !== undefined ? esc(fmtMinutes(goal.durationSec)) : '10'}" data-focus-key="d-${s.id}" aria-label="Длительность в минутах">`
               : type === 'timed'
-                ? `<input type="text" inputmode="numeric" data-field="duration" data-id="${s.id}" data-item="${it.id}" value="${esc(s.durationSec ?? '')}" placeholder="60" data-focus-key="d-${s.id}" aria-label="Время в секундах">`
-                : type === 'bodyweight'
-                  ? '<div class="set-num muted">свой вес</div>'
-                  : `<input type="text" inputmode="decimal" data-field="weight" data-id="${s.id}" data-item="${it.id}" value="${esc(s.weight)}" placeholder="${prog ? fmtNum(prog.suggested) : '0'}" title="${prog ? esc(prog.note) : 'Вес в килограммах'}" data-focus-key="w-${s.id}" aria-label="Вес">`;
+                ? `<input type="text" inputmode="numeric" data-field="duration" data-id="${s.id}" data-item="${it.id}" value="${esc(s.durationSec ?? '')}" placeholder="${goal.durationSec !== undefined ? esc(String(goal.durationSec)) : '60'}" data-focus-key="d-${s.id}" aria-label="Время в секундах">`
+                : `<input type="text" inputmode="decimal" data-field="weight" data-id="${s.id}" data-item="${it.id}" value="${esc(s.weight)}" placeholder="${type === 'bodyweight' ? (goal.weight !== undefined ? fmtNum(goal.weight) : 'пояс') : weightPlaceholder}" title="${prog ? esc(prog.note) : type === 'bodyweight' ? 'Добавленный вес: пояс, блин и т.п.' : 'Вес в килограммах'}" data-focus-key="w-${s.id}" aria-label="${type === 'bodyweight' ? 'Добавленный вес' : 'Вес'}">`;
             const valueInputs = cardio
-              ? `<input type="text" inputmode="decimal" data-field="speed" data-id="${s.id}" data-item="${it.id}" value="${esc(s.speedKmh ?? '')}" placeholder="—" aria-label="Скорость, км/ч">
-                 <input type="text" inputmode="decimal" data-field="incline" data-id="${s.id}" data-item="${it.id}" value="${esc(s.inclinePct ?? '')}" placeholder="—" aria-label="Наклон, проценты">`
-              : `<input type="text" inputmode="numeric" data-field="reps" data-id="${s.id}" data-item="${it.id}" value="${esc(s.reps)}" placeholder="0" data-focus-key="r-${s.id}" aria-label="Повторения">
+              ? `<input type="text" inputmode="decimal" data-field="speed" data-id="${s.id}" data-item="${it.id}" value="${esc(s.speedKmh ?? '')}" placeholder="${goal.speedKmh !== undefined ? esc(fmtNum(goal.speedKmh)) : '—'}" aria-label="Скорость, км/ч">
+                 <input type="text" inputmode="decimal" data-field="incline" data-id="${s.id}" data-item="${it.id}" value="${esc(s.inclinePct ?? '')}" placeholder="${goal.inclinePct !== undefined ? esc(fmtNum(goal.inclinePct)) : '—'}" aria-label="Наклон, проценты">`
+              : `<input type="text" inputmode="numeric" data-field="reps" data-id="${s.id}" data-item="${it.id}" value="${esc(s.reps)}" placeholder="${repsPlaceholder}" data-focus-key="r-${s.id}" aria-label="Повторения">
                  <input type="text" inputmode="numeric" data-field="rir" data-id="${s.id}" data-item="${it.id}" value="${esc(s.rir ?? '')}" placeholder="—" title="RIR — сколько повторений осталось до отказа (0–10)" aria-label="RIR (запас повторений)">`;
+            const cardioExtra = cardio ? `
+              <label class="tiny">Дистанция <input type="text" inputmode="decimal" data-field="distance" data-id="${s.id}" data-item="${it.id}" value="${esc(s.distanceKm ?? '')}" placeholder="${goal.distanceKm !== undefined ? esc(fmtNum(goal.distanceKm)) : '—'}" aria-label="Дистанция, км"> км</label>
+              <label class="tiny">Темп <input type="text" inputmode="decimal" data-field="pace" data-id="${s.id}" data-item="${it.id}" value="${esc(fmtMinutes(s.paceSecPerKm))}" placeholder="${goal.paceSecPerKm !== undefined ? esc(fmtMinutes(goal.paceSecPerKm)) : '—'}" aria-label="Темп, минут на километр"> мин/км</label>
+              <select class="inline-input" data-field="cardio-profile" data-id="${s.id}" data-item="${it.id}" aria-label="Профиль кардио">
+                ${CARDIO_PROFILES.map((p) => `<option value="${p.id}" ${(s.profile || 'steady') === p.id ? 'selected' : ''}>${p.label}</option>`).join('')}
+              </select>${goal.profile && goal.profile !== (s.profile || 'steady')
+                ? `<span class="small muted">Цель: ${cardioProfileLabel(goal.profile)}</span>` : ''}` : '';
             return `
             <div class="set-row ${cardio ? 'cardio-row' : ''}">
               <span class="set-num">${i + 1}</span>
               ${firstInput}
               ${valueInputs}
-              <button type="button" class="icon-btn sm" data-action="copy-set" data-item="${it.id}" data-id="${s.id}" aria-label="Повторить подход" title="Повторить подход">${ic('copy', 'sm')}</button>
+              <button type="button" class="icon-btn sm" data-action="copy-set" data-item="${it.id}" data-id="${s.id}" aria-label="Добавить пустой подход" title="Добавить пустой подход с той же целью">${ic('copy', 'sm')}</button>
               <button type="button" class="icon-btn sm" data-action="delete-set" data-item="${it.id}" data-id="${s.id}" aria-label="Удалить подход">${ic('trash', 'sm')}</button>
             </div>
             <div class="row tiny muted wrap set-tools">
@@ -2662,6 +2849,7 @@ function viewWorkout() {
               <select class="inline-input set-tag" data-field="set-tag" data-id="${s.id}" data-item="${it.id}" aria-label="Тип подхода">
                 ${SET_TAGS.map((tag) => `<option value="${tag.id}" ${setTag(s) === tag.id ? 'selected' : ''}>${tag.label}</option>`).join('')}
               </select>
+              ${cardioExtra}
               ${cardio ? '' : [-2.5, 2.5, -5, 5].map((delta) => `<button type="button" class="adjust-btn" data-action="weight-adjust" data-delta="${delta}" data-item="${it.id}" data-id="${s.id}" aria-label="Вес ${delta > 0 ? '+' : ''}${fmtNum(delta)} кг">${delta > 0 ? '+' : ''}${fmtNum(delta)}</button>`).join('')}
               <button type="button" class="adjust-btn rest-btn" data-action="rest" data-name="${esc(it.name)}" data-item="${it.id}" data-seconds="${it.restSeconds || data.settings.restSeconds}">${ic('clock', 'sm')} Отдых ${it.restSeconds || data.settings.restSeconds}с</button>
             </div>`;
@@ -2683,6 +2871,7 @@ function viewExercises() {
   const q = ui.exerciseFilter.trim().toLowerCase();
   const list = data.exercises
     .filter((e) => e.name.toLowerCase().includes(q) &&
+      (ui.exerciseEquipmentFilter === 'all' || exerciseEquipment(e) === ui.exerciseEquipmentFilter) &&
       matchesGroupFilter(normalizeGroups(e.groups), ui.exerciseGroupFilter))
     .sort((a, b) => a.name.localeCompare(b.name, 'ru'));
 
@@ -2706,16 +2895,27 @@ function viewExercises() {
   const declined = (data.declinedExercises || [])
     .map((name) => EXERCISE_CATALOG.find((e) => catalogNameKey(e.name) === name))
     .filter(Boolean);
+  const showPopular = data.showPopularExercises !== false;
 
   return `
     <div class="page-head">
       <div><h1>Мои упражнения</h1><div class="small muted">Названия сохраняются и не переписываются</div></div>
+      <button type="button" class="btn btn-soft btn-sm popular-toggle" data-action="toggle-popular-block"
+        aria-pressed="${showPopular}" aria-label="Показывать популярные упражнения"
+        title="${showPopular ? 'Скрыть блок популярных упражнений' : 'Показать блок популярных упражнений'}">${showPopular ? 'Скрыть популярные' : 'Показать популярные'}</button>
     </div>
     <input type="search" id="library-search" data-focus-key="library-search" placeholder="Поиск упражнения" value="${esc(ui.exerciseFilter)}">
     ${groupFilterChips(ui.exerciseGroupFilter, 'library-group-filter')}
-    <button type="button" class="btn btn-soft btn-block mt-12" data-action="add-popular-exercises" ${missing.length ? '' : 'disabled'}>${ic('layers')} ${missing.length ? `Популярные упражнения (${missing.length})` : 'Популярные упражнения уже добавлены'}</button>
+    <label class="field mt-8"><span>Оборудование</span>
+      <select id="library-equipment">
+        <option value="all" ${ui.exerciseEquipmentFilter === 'all' ? 'selected' : ''}>Любое оборудование</option>
+        ${EQUIPMENT.map((eq) => `<option value="${eq.id}" ${ui.exerciseEquipmentFilter === eq.id ? 'selected' : ''}>${esc(eq.label)}</option>`).join('')}
+      </select>
+    </label>
+    ${showPopular ? `
+    <button type="button" class="btn btn-soft btn-block mt-12" data-action="add-popular-exercises" ${missing.length ? '' : 'disabled'}>${ic('layers')} ${missing.length ? `Популярные упражнения (${missing.length})` : 'Все популярные упражнения уже в библиотеке'}</button>
     <div class="small muted mt-8">${EXERCISE_CATALOG.length} распространённых упражнений с готовой разметкой мышц. Свои названия и правки останутся как есть.</div>
-    <details class="card popular-panel mt-12">
+    <details class="card popular-panel mt-12" ${ui.popularPanelOpen ? 'open' : ''}>
       <summary class="card-title">Выбрать или исключить популярные</summary>
       <div class="small muted mt-8">«Не использовать» убирает упражнение из предложений и из общей кнопки. Вернуть его можно здесь же.</div>
       <div class="popular-list mt-12">
@@ -2735,27 +2935,44 @@ function viewExercises() {
               <button type="button" class="btn btn-ghost btn-sm" data-action="restore-popular" data-name="${esc(e.name)}">Вернуть</button>
             </div>`).join('')}
         </div>` : ''}
-    </details>
+    </details>` : ''}
     <button type="button" class="btn btn-primary btn-block mt-12" data-action="new-exercise">${ic('plus')} Добавить упражнение</button>
     <div class="mt-16">
       ${ordered.length ? ordered.map(([groupId, items]) => `
         <h3 class="section-title">${esc(groupLabel(groupId))} <span class="muted">· ${items.length}</span></h3>
-        ${items.map((e) => `
-          <div class="card" style="padding:10px 12px">
-            <div class="row-between">
-              <div class="grow">
+        ${items.map((e) => {
+          const groups = normalizeGroups(e.groups);
+          const main = normalizePrimaries(e.primaries || e.primary, groups);
+          const ordered = [...main, ...groups.filter((g) => !main.includes(g))];
+          const expanded = ui.expandedExerciseGroups.has(e.id);
+          const shown = expanded ? ordered : ordered.slice(0, 4);
+          const extra = Math.max(0, ordered.length - 4);
+          const count = usage.get(e.id) || 0;
+          const typeLabels = { weight: 'С весом', bodyweight: 'Свой вес', timed: 'На время', cardio: 'Кардио' };
+          const typeLabel = typeLabels[itemType(e)] || EXERCISE_TYPES.find((t) => t.id === itemType(e))?.label || '';
+          const groupChip = (id) => `<span class="muscle-chip ${main.includes(id) ? 'primary' : ''}" title="${esc(groupLabel(id))}${main.includes(id) ? ' — основная мышца' : ''}">${esc(groupLabel(id))}</span>`;
+          return `
+          <div class="card exercise-card">
+            <div class="exercise-card-head">
+              <div class="exercise-card-info">
                 <div class="card-title">${esc(e.name)}</div>
-                <div class="card-sub">${usage.get(e.id) || 0} ${plural(usage.get(e.id) || 0, ['тренировка', 'тренировки', 'тренировок'])}</div>
-                <div class="row wrap mt-8"><span class="muscle-chip">${esc(EXERCISE_TYPES.find((t) => t.id === itemType(e)).label)}</span></div>
-                <div class="row wrap mt-8">${groupChips(e.groups, e.primaries || e.primary)}</div>
+                <div class="card-sub">${count} ${plural(count, ['тренировка', 'тренировки', 'тренировок'])}</div>
               </div>
-              <button type="button" class="icon-btn sm" data-action="edit-exercise-type" data-id="${e.id}" aria-label="Тип упражнения">${ic('clock', 'sm')}</button>
-              <button type="button" class="icon-btn sm" data-action="edit-exercise-groups" data-id="${e.id}" aria-label="Группы мышц">${ic('layers', 'sm')}</button>
-              <button type="button" class="icon-btn sm" data-action="rename-exercise" data-id="${e.id}" aria-label="Переименовать">${ic('edit', 'sm')}</button>
-              <button type="button" class="icon-btn sm" data-action="delete-exercise" data-id="${e.id}" aria-label="Удалить">${ic('trash', 'sm')}</button>
             </div>
-          </div>`).join('')}`
-      ).join('') : `<div class="empty">${ic('dumbbell')}<div>${q || ui.exerciseGroupFilter !== 'all' ? 'Ничего не найдено' : 'Список пуст'}</div></div>`}
+            <div class="exercise-card-actions">
+              <button type="button" class="btn btn-soft btn-sm" data-action="edit-exercise-type" data-id="${e.id}">${ic('clock', 'sm')} Тип</button>
+              <button type="button" class="btn btn-soft btn-sm" data-action="edit-exercise-equipment" data-id="${e.id}">${ic('reset', 'sm')} Оборудование</button>
+              <button type="button" class="icon-btn exercise-card-more" data-action="exercise-more" data-id="${e.id}" aria-label="Ещё действия" title="Ещё действия">⋯</button>
+            </div>
+            <div class="exercise-card-chips">
+              <span class="muscle-chip">${esc(typeLabel)}</span>
+              <span class="muscle-chip">${esc(equipmentLabel(exerciseEquipment(e)))}</span>
+              ${shown.map(groupChip).join('')}
+              ${extra ? `<button type="button" class="muscle-chip chip-toggle" data-action="toggle-exercise-groups" data-id="${e.id}" data-focus-key="exercise-groups-${e.id}">${expanded ? 'Свернуть' : `+${extra}`}</button>` : ''}
+            </div>
+          </div>`;
+        }).join('')}`
+      ).join('') : `<div class="empty">${ic('dumbbell')}<div>${q || ui.exerciseGroupFilter !== 'all' || ui.exerciseEquipmentFilter !== 'all' ? 'Ничего не найдено' : 'Список пуст'}</div></div>`}
     </div>`;
 }
 
@@ -2809,7 +3026,8 @@ function viewTemplate() {
             ${it.restSeconds && !REST_OPTIONS.includes(Number(it.restSeconds)) ? `<option value="${it.restSeconds}" selected>${esc(String(it.restSeconds))} сек</option>` : ''}
           </select>
         </label>
-        <div class="set-head mt-8 ${itemType(it) === 'cardio' ? 'cardio-head' : ''}"><span>№</span><span>${itemType(it) === 'cardio' ? 'Минуты' : itemType(it) === 'timed' ? 'Время, сек' : itemType(it) === 'bodyweight' ? 'Без веса' : 'Вес, кг'}</span><span>${itemType(it) === 'cardio' ? 'Скорость, км/ч' : 'Повт.'}</span><span>${itemType(it) === 'cardio' ? 'Наклон, %' : 'RIR'}</span><span></span><span></span></div>
+        <div class="small muted mt-8">Здесь хранится цель. В тренировке эти значения станут плейсхолдерами, а фактические подходы начнутся пустыми.</div>
+        <div class="set-head mt-8 ${itemType(it) === 'cardio' ? 'cardio-head' : ''}"><span>№</span><span>${itemType(it) === 'cardio' ? 'Минуты' : itemType(it) === 'timed' ? 'Время, сек' : itemType(it) === 'bodyweight' ? 'Добавление, кг' : 'Вес, кг'}</span><span>${itemType(it) === 'cardio' ? 'Скорость, км/ч' : 'Повт.'}</span><span>${itemType(it) === 'cardio' ? 'Наклон, %' : 'RIR цели'}</span><span></span><span></span></div>
         ${it.sets.length ? it.sets.map((s, i) => {
           const type = itemType(it);
           const cardio = type === 'cardio';
@@ -2817,20 +3035,24 @@ function viewTemplate() {
             ? `<input type="text" inputmode="decimal" data-field="template-duration-min" data-id="${it.id}" data-set="${s.id}" value="${esc(fmtMinutes(s.durationSec))}" placeholder="10" aria-label="Минуты в шаблоне">`
             : type === 'timed'
               ? `<input type="text" inputmode="numeric" data-field="template-duration" data-id="${it.id}" data-set="${s.id}" value="${esc(s.durationSec ?? '')}" placeholder="60" aria-label="Время в шаблоне">`
-              : type === 'bodyweight'
-                ? '<div class="set-num muted">свой вес</div>'
-                : `<input type="text" inputmode="decimal" data-field="template-weight" data-id="${it.id}" data-set="${s.id}" value="${esc(s.weight)}" placeholder="0" aria-label="Вес в шаблоне">`;
+              : `<input type="text" inputmode="decimal" data-field="template-weight" data-id="${it.id}" data-set="${s.id}" value="${esc(s.weight ?? '')}" placeholder="${type === 'bodyweight' ? 'пояс' : '0'}" aria-label="${type === 'bodyweight' ? 'Добавление в шаблоне' : 'Вес в шаблоне'}">`;
           const valueInputs = cardio
             ? `<input type="text" inputmode="decimal" data-field="template-speed" data-id="${it.id}" data-set="${s.id}" value="${esc(s.speedKmh ?? '')}" placeholder="—" aria-label="Скорость в шаблоне">
                <input type="text" inputmode="decimal" data-field="template-incline" data-id="${it.id}" data-set="${s.id}" value="${esc(s.inclinePct ?? '')}" placeholder="—" aria-label="Наклон в шаблоне">`
-            : `<input type="text" inputmode="numeric" data-field="template-reps" data-id="${it.id}" data-set="${s.id}" value="${esc(s.reps)}" placeholder="0" aria-label="Повторения в шаблоне">
-               <input type="text" inputmode="numeric" data-field="template-rir" data-id="${it.id}" data-set="${s.id}" value="${esc(s.rir ?? '')}" placeholder="—" title="RIR — сколько повторений осталось до отказа (0–10)" aria-label="RIR в шаблоне">`;
+            : `<input type="text" inputmode="numeric" data-field="template-reps" data-id="${it.id}" data-set="${s.id}" value="${esc(s.reps ?? '')}" placeholder="0" aria-label="Повторения в шаблоне">
+               <input type="text" inputmode="numeric" data-field="template-rir" data-id="${it.id}" data-set="${s.id}" value="${esc(s.rir ?? '')}" placeholder="—" title="Целевой RIR в шаблоне; в тренировке RIR записывается заново" aria-label="RIR в шаблоне">`;
+          const cardioExtra = cardio ? `
+            <label class="tiny">Дистанция <input type="text" inputmode="decimal" data-field="template-distance" data-id="${it.id}" data-set="${s.id}" value="${esc(s.distanceKm ?? '')}" placeholder="—" aria-label="Дистанция в шаблоне"> км</label>
+            <label class="tiny">Темп <input type="text" inputmode="decimal" data-field="template-pace" data-id="${it.id}" data-set="${s.id}" value="${esc(fmtMinutes(s.paceSecPerKm))}" placeholder="—" aria-label="Темп в шаблоне"> мин/км</label>
+            <select class="inline-input" data-field="template-cardio-profile" data-id="${it.id}" data-set="${s.id}" aria-label="Профиль кардио в шаблоне">
+              ${CARDIO_PROFILES.map((p) => `<option value="${p.id}" ${(s.profile || 'steady') === p.id ? 'selected' : ''}>${p.label}</option>`).join('')}
+            </select>` : '';
           return `
           <div class="set-row ${cardio ? 'cardio-row' : ''}">
             <span class="set-num">${i + 1}</span>
             ${firstInput}
             ${valueInputs}
-            <button type="button" class="icon-btn sm" data-action="template-copy-set" data-id="${it.id}" data-set="${s.id}" aria-label="Скопировать подход">${ic('copy', 'sm')}</button>
+            <button type="button" class="icon-btn sm" data-action="template-copy-set" data-id="${it.id}" data-set="${s.id}" aria-label="Добавить пустую цель">${ic('copy', 'sm')}</button>
             <button type="button" class="icon-btn sm" data-action="template-delete-set" data-id="${it.id}" data-set="${s.id}" aria-label="Удалить подход">${ic('trash', 'sm')}</button>
           </div>
           <div class="row tiny muted wrap set-tools">
@@ -2839,6 +3061,7 @@ function viewTemplate() {
             <select class="inline-input set-tag" data-field="template-set-tag" data-id="${s.id}" data-item="${it.id}" aria-label="Тип подхода">
               ${SET_TAGS.map((tag) => `<option value="${tag.id}" ${setTag(s) === tag.id ? 'selected' : ''}>${tag.label}</option>`).join('')}
             </select>
+            ${cardioExtra}
           </div>`;
         }).join('') : '<div class="small muted">Подходов нет</div>'}
         <button type="button" class="btn btn-ghost btn-sm mt-8" data-action="template-add-set" data-id="${it.id}">${ic('plus', 'sm')} Добавить подход</button>
@@ -2969,60 +3192,151 @@ function viewProgress() {
     { id: 'rir', label: 'RIR' },
     { id: 'records', label: 'Рекорды' },
     { id: 'calendar', label: 'Календарь' },
-    { id: 'groups', label: 'Группы' }
+    { id: 'groups', label: 'Группы' },
+    { id: 'dynamics', label: 'Динамика' }
   ];
   const groupOptions = [{ id: 'all', label: 'Все группы' }, ...MUSCLE_GROUPS, UNGROUPED];
+  const standalone = ui.progressTab === 'groups' || ui.progressTab === 'dynamics';
   return `
-    <div class="page-head"><div><h1>Прогресс</h1><div class="small muted">История, графики, рекорды и группы мышц</div></div></div>
-    <div class="tabs">
+    <div class="page-head"><div><h1>Прогресс</h1><div class="small muted">История, графики, рекорды, группы и динамика</div></div></div>
+    <div class="tabs tabs-scroll">
       ${tabs.map((t) => `<button type="button" data-action="progress-tab" data-tab="${t.id}" class="${ui.progressTab === t.id ? 'active' : ''}">${t.label}</button>`).join('')}
     </div>
-    <label class="field"><span>Группа мышц</span>
-      <select id="progress-group">
-        ${groupOptions.map((g) => `<option value="${g.id}" ${ui.progressGroupFilter === g.id ? 'selected' : ''}>${esc(g.label)}</option>`).join('')}
-      </select>
-    </label>
-    ${ui.progressTab === 'groups' ? progressGroups() : keys.length ? `
-      <label class="field"><span>Упражнение</span>
-        <select id="progress-exercise">
-          ${keys.map((k) => `<option value="${esc(k.key)}" ${k.key === ui.progressExerciseId ? 'selected' : ''}>${esc(k.name)}</option>`).join('')}
+    ${ui.progressTab === 'dynamics' ? progressDynamics() : `
+      <label class="field"><span>Группа мышц</span>
+        <select id="progress-group">
+          ${groupOptions.map((g) => `<option value="${g.id}" ${ui.progressGroupFilter === g.id ? 'selected' : ''}>${esc(g.label)}</option>`).join('')}
         </select>
       </label>
-      ${ui.progressTab === 'history' ? progressHistory() : ''}
-      ${ui.progressTab === 'chart' ? progressChart() : ''}
-      ${ui.progressTab === 'rir' ? progressRir() : ''}
-      ${ui.progressTab === 'records' ? progressRecords() : ''}
-      ${ui.progressTab === 'calendar' ? progressCalendar() : ''}
-    ` : `<div class="empty">${ic('chart')}<div>Нет данных для статистики</div><div class="small mt-8">Добавьте тренировку с подходами</div></div>`}`;
+      ${standalone ? (ui.progressTab === 'groups' ? progressGroups() : '') : keys.length ? `
+        ${progressExercisePicker(keys, allKeys)}
+        ${ui.progressTab === 'history' ? progressHistory() : ''}
+        ${ui.progressTab === 'chart' ? progressChart() : ''}
+        ${ui.progressTab === 'rir' ? progressRir() : ''}
+        ${ui.progressTab === 'records' ? progressRecords() : ''}
+        ${ui.progressTab === 'calendar' ? progressCalendar() : ''}
+      ` : `<div class="empty">${ic('chart')}<div>Нет данных для статистики</div><div class="small mt-8">Добавьте тренировку с подходами</div></div>`}
+    `}`;
+}
+
+// Вместо длинного select: недавние, избранное и поиск по всему списку.
+function progressExercisePicker(keys, allKeys) {
+  const names = new Map(allKeys.map((k) => [k.key, k.name]));
+  const byKey = (key) => (names.has(key) ? { key, name: names.get(key) } : null);
+  const recent = [...new Set([
+    ...(data.recentExerciseKeys || []),
+    ...data.workouts.slice().sort((a, b) => b.date.localeCompare(a.date))
+      .flatMap((w) => w.items.map((it) => exerciseKey(it)))
+  ])].map(byKey).filter((k) => k && keys.some((x) => x.key === k.key)).slice(0, 8);
+  const favorite = (data.favoriteExercises || []).map(byKey)
+    .filter((k) => k && keys.some((x) => x.key === k.key));
+  const q = ui.progressExerciseSearch.trim().toLowerCase();
+  const shown = q ? keys.filter((k) => k.name.toLowerCase().includes(q)).slice(0, 40) : null;
+  const modes = [
+    { id: 'recent', label: 'Недавние' },
+    { id: 'favorites', label: `Избранное${favorite.length ? ` (${favorite.length})` : ''}` },
+    { id: 'all', label: `Все (${keys.length})` }
+  ];
+  const list = shown || (ui.progressPickerMode === 'favorites' ? favorite
+    : ui.progressPickerMode === 'all' ? keys : recent.length ? recent : keys.slice(0, 8));
+  return `
+    <div class="card exercise-picker-card">
+      <h3 class="mt-0">Упражнение</h3>
+      <div class="row wrap mb-8">${modes.map((m) => `
+        <button type="button" class="btn btn-sm ${ui.progressPickerMode === m.id && !q ? 'btn-primary' : 'btn-soft'}" data-action="progress-picker-mode" data-mode="${m.id}">${m.label}</button>`).join('')}</div>
+      <input type="search" id="progress-exercise-search" data-focus-key="progress-exercise-search" placeholder="Поиск упражнения" value="${esc(ui.progressExerciseSearch)}" aria-label="Поиск упражнения в прогрессе">
+      <div class="exercise-pick-list mt-8">
+        ${list.length ? list.map((k) => `
+          <button type="button" class="exercise-pick-chip ${k.key === ui.progressExerciseId ? 'active' : ''}" data-action="pick-progress-exercise" data-key="${esc(k.key)}">${esc(k.name)}</button>`).join('')
+          : `<div class="small muted">Ничего не найдено</div>`}
+      </div>
+      <div class="small muted mt-8">Выбрано: <b>${esc(names.get(ui.progressExerciseId) || '')}</b></div>
+    </div>`;
+}
+
+function progressDynamics() {
+  const today = new Date(); today.setHours(0, 0, 0, 0);
+  const weeks = [];
+  const first = new Date(today.getTime() - 7 * 7 * DAY_MS);
+  for (let i = 7; i >= 0; i--) {
+    weeks.push({ key: weekStartOf(new Date(today.getTime() - i * 7 * DAY_MS)), count: 0, volume: 0, duration: 0 });
+  }
+  const index = new Map(weeks.map((w, i) => [w.key, i]));
+  let month = { key: monthKey(dateStr(today)), count: 0, volume: 0, duration: 0 };
+  data.workouts.filter(workoutHasData).forEach((w) => {
+    if (w.date < dateStr(first)) return;
+    const i = index.get(weekStartOf(w.date));
+    const duration = workoutDuration(w) || 0;
+    if (i !== undefined) {
+      weeks[i].count++;
+      weeks[i].volume += workoutVolume(w);
+      weeks[i].duration += duration;
+    }
+    if (monthKey(w.date) === month.key) {
+      month.count++;
+      month.volume += workoutVolume(w);
+      month.duration += duration;
+    }
+  });
+  const max = Math.max(1, ...weeks.map((w) => w.volume));
+  const total = weeks.reduce((n, w) => n + w.volume, 0);
+  return `
+    <div class="card">
+      <h3 class="mt-0">Динамика за 8 недель</h3>
+      <div class="small muted mb-12">Общий тоннаж, число тренировок и средняя длительность по неделям. Кардио в тоннаж не входит.</div>
+      ${weeks.map((w) => `
+        <div class="group-stat">
+          <div class="row-between">
+            <span class="small">${esc(fmtDate(w.key))}</span>
+            <span class="small muted">${w.count} ${plural(w.count, ['трен.', 'трен.', 'трен.'])} · ${fmtNum(w.volume)} кг · средн. ${w.count ? durationText(Math.round(w.duration / w.count)) : '—'}</span>
+          </div>
+          <div class="group-bar"><span style="width:${Math.max(2, Math.round(w.volume / max * 100))}%"></span></div>
+        </div>`).join('')}
+      <div class="summary-grid mt-12">
+        <div><span>За 8 недель</span><b>${fmtNum(total)} кг</b></div>
+        <div><span>Тренировок</span><b>${weeks.reduce((n, w) => n + w.count, 0)}</b></div>
+        <div><span>Этот месяц</span><b>${fmtNum(month.volume)} кг</b></div>
+        <div><span>В этом месяце</span><b>${month.count} · ${month.count ? durationText(Math.round(month.duration / month.count)) : '—'}</b></div>
+      </div>
+    </div>`;
 }
 
 function groupStatsFor(from, to) {
   const stats = new Map();
-  data.workouts.filter((w) => workoutHasData(w) && w.date >= from && w.date <= to).forEach((w) => {
-    w.items.forEach((it) => {
-      // Кардио не даёт силового объёма: минуты, скорость и наклон в цели не идут.
-      if (isCardioType(it)) return;
-      const { groups, primaries } = groupsForItem(it);
-      const type = itemType(it);
-      const sets = it.sets.filter((s) => !isWarmup(s) &&
-        ((num(s.weight) ?? 0) > 0 || (num(s.reps) ?? 0) > 0 ||
-          (num(s.durationSec) ?? 0) > 0));
-      const volume = sets.reduce((n, s) => n + setVolume(s, type), 0);
-      (groups.length ? groups : [UNGROUPED.id]).forEach((g) => {
-        // Каждая основная мышца получает полный подход, остальные — половинный вес.
-        // weightedSets используется в целях недельного объёма.
-        const factor = primaries.includes(g) ? 1 : SECONDARY_VOLUME_FACTOR;
-        const row = stats.get(g) || { exercises: 0, sets: 0, volume: 0, weightedSets: 0, weightedVolume: 0 };
-        row.exercises += 1;
-        row.sets += sets.length;
-        row.volume += volume;
-        row.weightedSets += sets.length * factor;
-        row.weightedVolume += volume * factor;
-        stats.set(g, row);
-      });
-    });
-  });
+  data.workouts.filter((w) => workoutHasData(w) && w.date >= from && w.date <= to)
+    .forEach((w) => w.items.forEach((it) => addItemToGroupStats(stats, it)));
   return stats;
+}
+
+// Объём одной тренировки по мышцам — для карточки «Объём по мышцам».
+function workoutGroupVolume(workout) {
+  const stats = new Map();
+  (workout?.items || []).forEach((it) => addItemToGroupStats(stats, it));
+  return Array.from(stats, ([id, row]) => ({ id, label: groupLabel(id), ...row }));
+}
+
+// Один пункт тренировки в статистику групп: основные мышцы получают полный
+// подход и тоннаж, остальные задействованные — половину.
+function addItemToGroupStats(stats, it) {
+  // Кардио не даёт силового объёма: минуты, скорость и наклон в цели не идут.
+  if (isCardioType(it)) return;
+  const { groups, primaries } = groupsForItem(it);
+  const type = itemType(it);
+  const sets = it.sets.filter((s) => !isWarmup(s) &&
+    ((num(s.weight) ?? 0) > 0 || (num(s.reps) ?? 0) > 0 ||
+      (num(s.durationSec) ?? 0) > 0));
+  const volume = sets.reduce((n, s) => n + setVolume(s, type), 0);
+  (groups.length ? groups : [UNGROUPED.id]).forEach((g) => {
+    // weightedSets используется в целях недельного объёма.
+    const factor = primaries.includes(g) ? 1 : SECONDARY_VOLUME_FACTOR;
+    const row = stats.get(g) || { exercises: 0, sets: 0, volume: 0, weightedSets: 0, weightedVolume: 0 };
+    row.exercises += 1;
+    row.sets += sets.length;
+    row.volume += volume;
+    row.weightedSets += sets.length * factor;
+    row.weightedVolume += volume * factor;
+    stats.set(g, row);
+  });
 }
 
 function deltaText(value) {
@@ -3082,13 +3396,19 @@ function progressHistory() {
   if (!entries.length) return `<div class="empty">${ic('clock')}<div>Нет истории по упражнению «${esc(name)}»</div></div>`;
 
   return entries.map(({ w, item }) => {
-    const sets = item.sets.filter((s) => (num(s.weight) ?? 0) > 0 || (num(s.reps) ?? 0) > 0);
+    const type = itemType(item);
+    const sets = item.sets.filter((s) => !isWarmup(s) && setHasValue(s));
     const max = Math.max(0, ...sets.map((s) => num(s.weight) ?? 0));
+    const tag = type === 'weight' ? `до ${fmtNum(max)} кг`
+      : type === 'bodyweight' ? 'со своим весом'
+        : type === 'cardio' ? 'кардио' : 'на время';
     return `
       <div class="card">
-        <div class="row-between"><div class="card-title">${esc(dayLabel(w.date))}</div><div class="tag">до ${fmtNum(max)} кг</div></div>
+        <div class="row-between"><div class="card-title">${esc(dayLabel(w.date))}</div><div class="tag">${tag}</div></div>
         ${item.note ? `<div class="small muted mt-8">${esc(item.note)}</div>` : ''}
-        <div class="small mt-8">${sets.length ? sets.map((s, i) => withRir(`${i + 1}) ${fmtNum(s.weight)} кг × ${fmtNum(s.reps)}`, s)).join('<br>') : 'Нет подходов'}</div>
+        <div class="small mt-8">${sets.length
+          ? sets.map((s, i) => `${i + 1}) ${esc(setHint(s, type))}`).join('<br>')
+          : 'Нет подходов'}</div>
         ${w.notes ? `<div class="small muted mt-8">Заметка: ${esc(w.notes)}</div>` : ''}
       </div>`;
   }).join('');
@@ -3120,34 +3440,64 @@ function chartSvg(points, emptyText = 'Пока нечего строить — 
   return `<div class="chart-box"><svg viewBox="0 0 ${W} ${H}" role="img" aria-label="${esc(ariaLabel)}">${grid}<polyline class="chart-line" points="${line}"/>${dots}${labels}</svg></div>`;
 }
 
+function exerciseTypeForKey(key) {
+  const ex = data.exercises.find((e) => `id:${e.id}` === key);
+  if (ex) return itemType(ex);
+  for (const w of data.workouts) {
+    const it = w.items.find((x) => exerciseKey(x) === key);
+    if (it) return itemType(it);
+  }
+  return 'weight';
+}
+
 function progressChart() {
   const key = ui.progressExerciseId;
+  const bodyweight = exerciseTypeForKey(key) === 'bodyweight';
   const byDate = new Map();
   data.workouts.forEach((w) => {
     let best = 0;
     w.items.forEach((it) => {
-      if (exerciseKey(it) !== key || !isWeightType(it)) return;
+      if (exerciseKey(it) !== key || !isProgressiveType(it)) return;
+      const bw = isBodyweightType(it);
       it.sets.forEach((s) => {
-        const weight = num(s.weight) ?? 0, reps = num(s.reps) ?? 0;
-        const value = ui.chartMetric === 'volume' ? setVolume(s, 'weight')
-          : ui.chartMetric === 'max' ? weight : oneRepMax(s);
+        const added = num(s.weight) ?? 0;
+        let value;
+        if (ui.chartMetric === 'volume') value = bw ? 0 : setVolume(s, 'weight');
+        else if (bw) value = ui.chartMetric === '1rm'
+          ? (relativeStrength(s, 'bodyweight') ?? 0) : added;
+        else value = ui.chartMetric === 'max' ? added : oneRepMax(s);
         if (value > best) best = value;
       });
     });
     if (best > 0) byDate.set(w.date, Math.max(byDate.get(w.date) || 0, best));
   });
   const points = Array.from(byDate, ([date, value]) => ({ date, value })).sort((a, b) => a.date.localeCompare(b.date));
+  const metrics = bodyweight
+    ? [
+      { id: 'max', label: 'Добавление, кг' },
+      { id: '1rm', label: 'Относит. сила' },
+      { id: 'volume', label: 'Объём' }
+    ]
+    : [
+      { id: 'max', label: 'Макс. вес' },
+      { id: '1rm', label: 'Оценка 1ПМ' },
+      { id: 'volume', label: 'Объём' }
+    ];
 
   return `
     <div class="segmented mb-12">
-      <button type="button" data-action="metric" data-metric="max" class="${ui.chartMetric === 'max' ? 'active' : ''}">Макс. вес</button>
-      <button type="button" data-action="metric" data-metric="1rm" class="${ui.chartMetric === '1rm' ? 'active' : ''}">Оценка 1ПМ</button>
-      <button type="button" data-action="metric" data-metric="volume" class="${ui.chartMetric === 'volume' ? 'active' : ''}">Объём</button>
+      ${metrics.map((m) => `<button type="button" data-action="metric" data-metric="${m.id}" class="${ui.chartMetric === m.id ? 'active' : ''}">${m.label}</button>`).join('')}
     </div>
     <div class="card">${chartSvg(points)}</div>
-    <div class="small muted center">${ui.chartMetric === 'max' ? 'Максимальный вес в подходе за тренировку'
-      : ui.chartMetric === 'volume' ? 'Сумма вес × повторения за тренировку (разминка не считается)'
-      : 'Оценочный максимум на 1 повторение (формула Эппли)'}</div>`;
+    <div class="small muted center">${bodyweight
+      ? (ui.chartMetric === '1rm'
+        ? 'Относительная сила: вес тела с добавлением пояса/блина, делённый на вес тела'
+        : ui.chartMetric === 'volume'
+          ? 'Для упражнений со своим весом объём не рассчитывается'
+          : `Добавленный вес (пояс, блин). Вес тела: ${data.settings.bodyWeightKg ? `${fmtNum(data.settings.bodyWeightKg)} кг` : 'не указан в настройках'}`)
+      : ui.chartMetric === 'max' ? 'Максимальный вес в подходе за тренировку'
+        : ui.chartMetric === 'volume' ? 'Сумма вес × повторения за тренировку (разминка не считается)'
+          : 'Оценочный максимум на 1 повторение (формула Эппли)'}</div>`;
 }
 
 function progressRir() {
@@ -3560,6 +3910,14 @@ function viewSettings() {
     </div>
 
     <div class="card">
+      <h3>Свой вес</h3>
+      <label class="field"><span>Вес тела, кг</span>
+        <input type="text" inputmode="decimal" data-field="body-weight" value="${s.bodyWeightKg ?? ''}" placeholder="Например, 80">
+      </label>
+      <div class="small muted mt-8">Нужен для отжиманий, подтягиваний и других упражнений со своим весом: в них можно записать пояс или блин, а в «Прогрессе» появится относительная сила.</div>
+    </div>
+
+    <div class="card">
       <h3>Оповещение об отдыхе</h3>
       <div class="small muted mb-12">Выберите, как сообщить об окончании таймера</div>
       ${alerts.map((a) => `
@@ -3636,7 +3994,7 @@ function viewSettings() {
     </div>
 
     <button type="button" class="btn btn-danger btn-block" data-action="reset">${ic('reset')} Сбросить все данные</button>
-    <div class="small muted center mt-16">Версия 1.10 · Работает без интернета</div>`;
+    <div class="small muted center mt-16">Версия 1.16 · Работает без интернета</div>`;
 }
 
 /* ---------- Таймер отдыха ---------- */
@@ -3982,18 +4340,165 @@ function averageRestFor(workout) {
   return Math.round(sum / items.length);
 }
 
+// Темп хранится в секундах на километр, но вводится и показывается в мин/км.
+function paceSeconds(s) {
+  const typed = num(s?.paceSecPerKm);
+  if (typed !== null && typed > 0) return typed;
+  const distance = num(s?.distanceKm), duration = num(s?.durationSec);
+  return distance !== null && duration !== null && distance > 0 && duration > 0
+    ? duration / distance : null;
+}
+
 function setHint(s, type = 'weight') {
   if (!s) return '';
   if (type === 'cardio') {
     const parts = [];
     if ((num(s.durationSec) ?? 0) > 0) parts.push(`${fmtMinutes(s.durationSec)} мин`);
     if ((num(s.speedKmh) ?? 0) > 0) parts.push(`${fmtNum(s.speedKmh)} км/ч`);
+    if ((num(s.distanceKm) ?? 0) > 0) parts.push(`${fmtNum(s.distanceKm)} км`);
+    const pace = paceSeconds(s);
+    if (pace !== null) parts.push(`${fmtMinutes(pace)} мин/км`);
     if ((num(s.inclinePct) ?? 0) > 0) parts.push(`${fmtNum(s.inclinePct)}%`);
+    if (s.profile && s.profile !== 'steady') parts.push(cardioProfileLabel(s.profile));
     return parts.join(' · ');
   }
   if (type === 'timed') return withRir(`${fmtNum(s.durationSec)} сек × ${fmtNum(s.reps)}`, s);
-  if (type === 'bodyweight') return withRir(`${fmtNum(s.reps)} повт.`, s);
-  return withRir(`${fmtNum(s.weight)} кг × ${fmtNum(s.reps)}`, s);
+  if (type === 'bodyweight') {
+    const added = num(s.weight) ?? 0;
+    const total = added > 0 && data.settings.bodyWeightKg
+      ? ` · всего ${fmtNum(Number(data.settings.bodyWeightKg) + added)} кг` : '';
+    return withRir(`${fmtNum(s.reps)} повт.${added > 0 ? ` · +${fmtNum(added)} кг${total}` : ''}`, s);
+  }
+  return withRir(`${fmtNum(s.weight)}×${fmtNum(s.reps)}`, s);
+}
+
+// Относительная сила: (свой вес + добавление) × оценка 1ПМ / свой вес.
+// Возвращает null, если свой вес не задан.
+function relativeStrength(s, type = 'bodyweight') {
+  if (itemType({ type }) !== 'bodyweight') return null;
+  const body = Number(data.settings.bodyWeightKg);
+  if (!body || body <= 0) return null;
+  const added = num(s?.weight) ?? 0;
+  return Math.round(oneRepMax({ weight: body + added, reps: s.reps }) / body * 100) / 100;
+}
+
+function equipmentLabel(id) {
+  return EQUIPMENT.find((e) => e.id === id)?.label || EQUIPMENT[0].label;
+}
+function exerciseEquipment(it) {
+  if (EQUIPMENT.some((e) => e.id === it?.equipment)) return it.equipment;
+  return guessEquipment(it?.name, it?.type);
+}
+
+// Замена подбирается по тем же мышцам и типу, но с другим оборудованием.
+// Сначала идут упражнения библиотеки, затем неотклонённые из каталога.
+function replacementOptions(item) {
+  if (!item) return [];
+  const currentKey = exerciseKey(item);
+  const currentGroups = new Set(itemGroups(item));
+  const currentPrimaries = new Set(itemPrimaries(item));
+  const currentType = itemType(item);
+  const currentEquipment = exerciseEquipment(item);
+  const seen = new Set([String(item.name).trim().toLowerCase()]);
+  const candidates = [
+    ...data.exercises.map((e) => ({
+      id: e.id, name: e.name, type: itemType(e), groups: normalizeGroups(e.groups),
+      primaries: normalizePrimaries(e.primaries || e.primary, normalizeGroups(e.groups)),
+      equipment: exerciseEquipment(e), saved: true
+    })),
+    ...EXERCISE_CATALOG.filter((e) => !isCatalogDeclined(e.name)).map((e) => ({
+      id: null, name: e.name, type: itemType(e), groups: normalizeGroups(e.groups),
+      primaries: normalizePrimaries(e.primaries, normalizeGroups(e.groups)),
+      equipment: guessEquipment(e.name, e.type), saved: false
+    }))
+  ];
+  return candidates
+    .filter((c) => !seen.has(c.name.toLowerCase()) && !seen.has(catalogNameKey(c.name)))
+    .map((c) => {
+      const primaryHits = c.primaries.filter((g) => currentPrimaries.has(g)).length;
+      const groupHits = c.groups.filter((g) => currentGroups.has(g)).length;
+      const score = (primaryHits ? 4 + primaryHits * 2 : 0) + groupHits +
+        (c.type === currentType ? 3 : 0) +
+        (c.equipment !== currentEquipment && c.equipment !== 'any' ? 2 : 0) +
+        (c.saved ? 1 : 0);
+      return { ...c, score, primaryHits, groupHits };
+    })
+    .filter((c) => c.groupHits > 0 || c.primaryHits > 0)
+    .sort((a, b) => b.score - a.score || a.name.localeCompare(b.name, 'ru'))
+    .slice(0, 10);
+}
+
+function monthKey(date) { return String(date || '').slice(0, 7); }
+function monthLabel(key) {
+  const d = parseDate(`${monthKey(key)}-01`);
+  const label = d.toLocaleDateString('ru-RU', { month: 'long', year: 'numeric' });
+  return label.charAt(0).toUpperCase() + label.slice(1);
+}
+
+// Отсчёт тренировки начинается с первого записанного подхода — отдельное
+// нажатие «Начать» больше не требуется, но остаётся доступным.
+function ensureWorkoutStarted(w) {
+  if (!w || w.startedAt || w.finishedAt) return false;
+  w.startedAt = new Date().toISOString();
+  w.finishedAt = null;
+  w.durationSec = null;
+  return true;
+}
+
+function recordExerciseUse(key) {
+  if (!key) return;
+  data.recentExerciseKeys = [key, ...(data.recentExerciseKeys || []).filter((k) => k !== key)].slice(0, 12);
+}
+
+function setHasValue(s) {
+  return (num(s?.weight) ?? 0) > 0 || (num(s?.reps) ?? 0) > 0 ||
+    (num(s?.durationSec) ?? 0) > 0 || (num(s?.speedKmh) ?? 0) > 0 ||
+    (num(s?.inclinePct) ?? 0) > 0 ||
+    (num(s?.distanceKm) ?? 0) > 0 || (num(s?.paceSecPerKm) ?? 0) > 0 ||
+    Boolean(s?.profile && s.profile !== 'steady');
+}
+
+function applyProgressionToItem(w, item, prog) {
+  if (!w || !item || !prog) return 0;
+  let changed = 0;
+  item.sets.forEach((s) => {
+    // Подсказка заполняет только пустые подходы: уже записанный факт не перетираем.
+    if (isWarmup(s) || (num(s.weight) ?? 0) > 0) return;
+    s.weight = prog.suggested;
+    if (!num(s.reps)) s.reps = prog.range.min;
+    changed++;
+  });
+  if (changed) {
+    ensureWorkoutStarted(w);
+    recordExerciseUse(exerciseKey(item));
+  }
+  return changed;
+}
+
+function fillPreviousIntoItem(w, item) {
+  if (!w || !item) return 0;
+  const prevItem = lastItemFor(exerciseKey(item), w.id, w.date);
+  const prevSets = (prevItem?.sets || []).filter((s) => !isWarmup(s) && setHasValue(s));
+  if (!prevSets.length) return 0;
+  const type = itemType(item);
+  prevSets.forEach((prev, i) => {
+    const set = item.sets[i] || { ...blankSet(type), goal: item.sets[item.sets.length - 1]?.goal || null };
+    set.weight = prev.weight ?? '';
+    set.reps = prev.reps ?? '';
+    set.durationSec = prev.durationSec ?? null;
+    set.speedKmh = prev.speedKmh ?? null;
+    set.inclinePct = prev.inclinePct ?? null;
+    set.distanceKm = prev.distanceKm ?? null;
+    set.paceSecPerKm = prev.paceSecPerKm ?? null;
+    set.profile = prev.profile || (isCardioType(item) ? 'steady' : null);
+    // RIR всегда относится к новой попытке и не копируется.
+    set.rir = '';
+    set.tag = setTag(prev) === 'warmup' ? 'normal' : setTag(prev);
+    if (!item.sets.includes(set)) item.sets.push(set);
+  });
+  ensureWorkoutStarted(w);
+  recordExerciseUse(exerciseKey(item));
+  return prevSets.length;
 }
 
 // Показываем реально следующий подход, а не тот, что только что ввели.
@@ -4220,6 +4725,7 @@ function openExercisePicker(onPick) {
       onPick({
         id, name,
         ...chosenFields,
+        equipment: id ? exerciseEquipment(getExercise(id)) : guessEquipment(name, exact?.type || 'weight'),
         type: existing ? itemType(existing) : (exact?.type || 'weight'),
         groupsManual: existing ? existing.groupsManual === true
           : (chosen.groupsManual || (!groups.length && !exact))
@@ -4233,6 +4739,7 @@ function openExercisePicker(onPick) {
         id: ex.id,
         name: ex.name,
         type: itemType(ex),
+        equipment: exerciseEquipment(ex),
         ...groupFieldsFor(ex)
       });
       return true;
@@ -4274,6 +4781,7 @@ function buildCsv() {
         rows.push([
           w.date,
           it.name,
+          it.exerciseId || '',
           itemType(it),
           normalizeGroups(it.groups).join('|'),
           itemPrimaries(it).join('|'),
@@ -4290,15 +4798,19 @@ function buildCsv() {
           w.finishedAt || '',
           s ? (s.rir ?? '') : '',
           s ? (s.speedKmh ?? '') : '',
-          s ? (s.inclinePct ?? '') : ''
+          s ? (s.inclinePct ?? '') : '',
+          s ? (s.distanceKm ?? '') : '',
+          s ? (s.paceSecPerKm ?? '') : '',
+          s ? (s.profile ?? '') : '',
+          exerciseEquipment(it)
         ].map(csvEscape).join(';'));
         emitted = true;
       });
     });
     if (!emitted) {
       rows.push([
-        w.date, '', 'weight', '', '', '', '', '', '', '', '', '', w.notes || '',
-        w.durationSec ?? '', w.startedAt || '', w.finishedAt || '', '', '', ''
+        w.date, '', '', 'weight', '', '', '', '', '', '', '', '', '', w.notes || '',
+        w.durationSec ?? '', w.startedAt || '', w.finishedAt || '', '', '', '', '', '', '', 'any'
       ].map(csvEscape).join(';'));
     }
   });
@@ -4394,7 +4906,9 @@ function parseCsvWorkouts(text) {
 
     const name = String(r.exercise ?? '').trim();
     if (!name) return;
-    let item = workout.items.find((it) => it.name.toLowerCase() === name.toLowerCase());
+    const exerciseId = String(r.exercise_id ?? '').trim();
+    let item = workout.items.find((it) => exerciseId
+      ? it.exerciseId === exerciseId : it.name.toLowerCase() === name.toLowerCase());
     if (!item) {
       const groups = normalizeGroups(String(r.groups ?? '').split('|').map((x) => x.trim()));
       // Новый файл хранит все основные мышцы; старый — одну в primary_group.
@@ -4405,6 +4919,7 @@ function parseCsvWorkouts(text) {
       const rest = csvNumber(r.rest_sec);
       item = {
         id: uid(),
+        exerciseId: exerciseId || null,
         name,
         type: itemType({ type: r.type }),
         note: String(r.item_note ?? ''),
@@ -4419,16 +4934,26 @@ function parseCsvWorkouts(text) {
     const setDuration = csvNumber(r.set_duration_sec);
     const speed = csvNumber(r.speed_kmh);
     const incline = csvNumber(r.incline_pct);
+    const distance = csvNumber(r.distance_km);
+    const pace = csvNumber(r.pace_sec_per_km);
     item.sets.push({
       id: uid(),
       weight: String(r.weight ?? ''),
       reps: String(r.reps ?? ''),
+      goal: null,
       rir: normalizeRir(r.rir) ?? '',
       durationSec: setDuration !== null ? Math.max(0, Math.round(setDuration)) : null,
       speedKmh: speed !== null ? Math.max(0, speed) : null,
       inclinePct: incline !== null ? Math.max(0, incline) : null,
+      distanceKm: distance !== null ? Math.max(0, distance) : null,
+      paceSecPerKm: pace !== null ? Math.max(0, pace) : null,
+      profile: itemType(item) === 'cardio'
+        ? (CARDIO_PROFILES.some((p) => p.id === r.cardio_profile) ? r.cardio_profile : 'steady')
+        : null,
       tag: csvTag(r.tag)
     });
+    const equipment = String(r.equipment ?? '').trim().toLowerCase();
+    if (EQUIPMENT.some((e) => e.id === equipment)) item.equipment = equipment;
   });
   return Array.from(byDate.values());
 }
@@ -4748,7 +5273,9 @@ function handleAction(action, el) {
     }
 
     case 'workout-finish': {
-      if (!w || !w.startedAt || w.finishedAt) break;
+      if (!w || w.finishedAt) break;
+      // Если подходы уже введены, время шло с первого из них — «Начать» не нужно.
+      ensureWorkoutStarted(w);
       const now = Date.now();
       const start = new Date(w.startedAt).getTime();
       w.finishedAt = new Date(now).toISOString();
@@ -4832,6 +5359,7 @@ function handleAction(action, el) {
           exerciseId: it.exerciseId || null,
           name: it.name,
           type: itemType(it),
+          equipment: exerciseEquipment(it),
           note: it.note || '',
           restSeconds: it.restSeconds ?? null,
           ...groupFieldsFor(it),
@@ -4843,6 +5371,10 @@ function handleAction(action, el) {
               rir: '',
               durationSec: s.durationSec ?? null,
               speedKmh: s.speedKmh ?? null, inclinePct: s.inclinePct ?? null,
+              distanceKm: s.distanceKm ?? null,
+              paceSecPerKm: s.paceSecPerKm ?? null,
+              profile: isCardioType(it) ? (s.profile || 'steady') : null,
+              goal: s.goal ? { ...s.goal } : null,
               tag: setTag(s)
             }))
             : [blankSet(itemType(it))]
@@ -4887,6 +5419,7 @@ function handleAction(action, el) {
           exerciseId: payload.id || null,
           name: payload.name,
           type: payload.type || 'weight',
+          equipment: payload.equipment || guessEquipment(payload.name, payload.type),
           note: '',
           sets: []
         };
@@ -4912,19 +5445,13 @@ function handleAction(action, el) {
         item.primaries = normalizePrimaries(main, groups);
         item.primary = item.primaries[0] || null;
         item.groupsManual = groups.length === 0 && (payload.groupsManual || prevItem?.groupsManual === true);
-        const cardio = itemType(item) === 'cardio';
-        item.sets.push(cardio ? {
-          ...blankSet('cardio'),
-          durationSec: hint ? (hint.durationSec ?? null) : (catalogByName(item.name)?.durationSec ?? null),
-          speedKmh: hint ? (hint.speedKmh ?? null) : null,
-          inclinePct: hint ? (hint.inclinePct ?? null) : null
-        } : {
-          id: uid(),
-          weight: hint ? hint.weight : '',
-          reps: hint ? hint.reps : '',
-          durationSec: itemType(item) === 'timed' ? (hint?.durationSec ?? '') : null,
-          tag: hint ? setTag(hint) : 'normal'
-        });
+        const templateSet = { ...blankSet(itemType(item)), goal: normalizeGoal(hint) };
+        if (isCardioType(item) && !templateSet.goal) {
+          // Длительность из каталога — это цель/рецепт, а не выполненный факт.
+          templateSet.goal = normalizeGoal({ durationSec: catalogByName(item.name)?.durationSec });
+        }
+        templateSet.tag = hint ? setTag(hint) : 'normal';
+        item.sets.push(templateSet);
         target.items.push(item);
         saveData();
         render();
@@ -4990,6 +5517,41 @@ function handleAction(action, el) {
       break;
     }
 
+    case 'item-more': {
+      const item = w?.items.find((it) => it.id === id);
+      if (!item) break;
+      const actions = [
+        ['move-item-up', 'up', 'Переместить выше'],
+        ['move-item-down', 'down', 'Переместить ниже'],
+        ['superset', 'link', item.supersetId ? 'Разъединить суперсет' : 'Объединить в суперсет'],
+        ['edit-item-groups', 'layers', 'Группы мышц'],
+        ['remove-exercise', 'trash', 'Убрать упражнение']
+      ];
+      openModal({
+        title: 'Ещё действия',
+        body: `<p class="small muted mb-12">${esc(item.name)}</p>
+          ${actions.map(([a, icon, label]) => `<button type="button" class="btn btn-soft btn-block mb-8 item-action-btn" data-action="item-extra" data-extra="${a}" data-id="${id}">${ic(icon, 'sm')} ${label}</button>`).join('')}`,
+        hideCancel: true,
+        confirmText: 'Закрыть'
+      });
+      break;
+    }
+
+    case 'item-extra': {
+      // Кнопки лежат в модалке, поэтому возвращаем обработчику настоящий блок
+      // упражнения: moveItemInList читает порядок именно из DOM.
+      const realAction = el.dataset.extra;
+      const itemId = el.dataset.id;
+      const block = $$('.exercise-block').find((b) =>
+        $$('[data-action="item-more"]', b).some((btn) => btn.dataset.id === itemId));
+      closeModal();
+      handleAction(realAction, {
+        dataset: { id: itemId, action: realAction },
+        closest: (sel) => (block && block.matches(sel)) ? block : (block?.closest(sel) || null)
+      });
+      break;
+    }
+
     case 'move-item-up':
     case 'move-item-down':
       if (w && moveItemInList(w.items, el)) { saveData(); render(); }
@@ -5005,7 +5567,7 @@ function handleAction(action, el) {
     case 'move-set-up':
     case 'move-set-down': {
       // Один обработчик для тренировки и шаблона: host берём из текущего экрана.
-      const host = w || getTemplate(ui.templateId);
+      const host = ui.view === 'template' ? getTemplate(ui.templateId) : w;
       const item = getItem(host, el.dataset.item);
       if (!item) break;
       const setId = el.dataset.id || el.dataset.set;
@@ -5075,18 +5637,119 @@ function handleAction(action, el) {
       if (!w) break;
       const item = getItem(w, id);
       if (!item) break;
-      const last = item.sets[item.sets.length - 1] || lastSetFor(exerciseKey(item), w.id, w.date) || { weight: '', reps: '' };
-      // Новый подход всегда рабочий: тип и RIR предыдущего не наследуем.
-      item.sets.push({
-        id: uid(), weight: last.weight ?? '', reps: last.reps ?? '',
-        rir: '',
-        durationSec: last.durationSec ?? null,
-        speedKmh: isCardioType(item) ? (last.speedKmh ?? null) : null,
-        inclinePct: isCardioType(item) ? (last.inclinePct ?? null) : null,
-        tag: 'normal'
-      });
+      const prev = item.sets[item.sets.length - 1] || lastSetFor(exerciseKey(item), w.id, w.date);
+      // Факт всегда пустой: копирование повторений мешало автоотдыху и превращало
+      // цель шаблона в уже выполненный подход. Цель остаётся только плейсхолдером.
+      const set = blankSet(itemType(item));
+      set.goal = prev?.goal ? { ...prev.goal } : null;
+      item.sets.push(set);
       saveData();
       render();
+      break;
+    }
+
+    case 'apply-progression': {
+      if (!w) break;
+      const item = getItem(w, id);
+      if (!item) break;
+      const prog = progressionFor(item, w);
+      if (!prog) { toast('Подсказки пока нет — запишите подход', 'error'); break; }
+      const changed = applyProgressionToItem(w, item, prog);
+      saveData();
+      render();
+      toast(`Подставлено ${changed} ${plural(changed, ['вес', 'веса', 'весов'])}: ${prog.bodyweight ? '+' : ''}${fmtNum(prog.suggested)} кг`, 'success');
+      break;
+    }
+
+    case 'fill-previous': {
+      if (!w) break;
+      const item = getItem(w, id);
+      if (!item) break;
+      const changed = fillPreviousIntoItem(w, item);
+      saveData();
+      render();
+      toast(changed ? `Подставлено подходов: ${changed}` : 'Прошлый раз не найден', changed ? 'success' : 'error');
+      break;
+    }
+
+    case 'find-replacement': {
+      if (!w) break;
+      const item = getItem(w, id);
+      if (!item) break;
+      const options = replacementOptions(item);
+      if (!options.length) {
+        toast('Похожих упражнений не найдено — добавьте своё в библиотеку', 'error');
+        break;
+      }
+      openModal({
+        title: `Замена: ${item.name}`,
+        body: `<p class="small muted mb-12">Подобраны упражнения с похожими мышцами и типом. Занятый тренажёр можно заменить на другое оборудование — данные подходов сохранятся.</p>
+          <div class="picker-list">${options.map((o) => `
+            <button type="button" class="btn btn-soft btn-block" style="justify-content:flex-start;text-align:left" data-action="replacement-pick" data-item="${item.id}" ${o.id ? `data-id="${o.id}"` : `data-name="${esc(o.name)}"`}>
+              ${ic('dumbbell', 'sm')} ${esc(o.name)}
+              <span class="small muted">${esc(equipmentLabel(o.equipment))} · ${esc(EXERCISE_TYPES.find((t) => t.id === o.type)?.label || '')}</span>
+            </button>`).join('')}</div>`,
+        hideCancel: true,
+        confirmText: 'Отмена',
+        onConfirm: () => true
+      });
+      break;
+    }
+
+    case 'replacement-pick': {
+      const target = getWorkout(ui.workoutId);
+      if (!target) break;
+      const item = getItem(target, el.dataset.item);
+      if (!item) break;
+      const existing = el.dataset.id ? getExercise(el.dataset.id) : null;
+      const catalog = !existing && el.dataset.name ? catalogByName(el.dataset.name) : null;
+      if (!existing && !catalog) break;
+      let ex = existing;
+      if (!ex && catalog) {
+        // Каталог может уже быть в библиотеке под тем же названием — сохраняем связь с ним.
+        ex = data.exercises.find((e) => catalogNameKey(e.name) === catalogNameKey(catalog.name)) || null;
+        if (!ex) {
+          ex = {
+            id: uid(), name: catalog.name, createdAt: dateStr(), type: catalog.type || 'weight',
+            ...catalogFields(catalog), equipment: guessEquipment(catalog.name, catalog.type)
+          };
+          data.exercises.push(ex);
+        }
+      }
+      const name = ex?.name || catalog.name;
+      const type = ex ? itemType(ex) : itemType(catalog);
+      const fields = ex ? groupFieldsFor(ex) : catalogFields(catalog);
+      item.name = name;
+      item.exerciseId = ex?.id || null;
+      item.type = type;
+      item.equipment = ex ? exerciseEquipment(ex) : guessEquipment(name, type);
+      Object.assign(item, fields);
+      if (type === 'cardio') {
+        item.sets.forEach((s) => {
+          s.durationSec = s.durationSec ?? '';
+          s.speedKmh = s.speedKmh ?? null;
+          s.inclinePct = s.inclinePct ?? null;
+          s.profile = s.profile || 'steady';
+        });
+      }
+      recordExerciseUse(exerciseKey(item));
+      closeModal();
+      saveData();
+      render();
+      toast(`Заменено на: ${name}`, 'success');
+      break;
+    }
+
+    case 'toggle-favorite': {
+      const key = el.dataset.key;
+      if (!key) break;
+      const set = new Set(data.favoriteExercises || []);
+      if (set.has(key)) set.delete(key); else set.add(key);
+      data.favoriteExercises = [...set];
+      recordExerciseUse(key);
+      saveData();
+      render();
+      toast(set.has(key) ? 'Добавлено в избранное' : 'Убрано из избранного', 'success');
       break;
     }
 
@@ -5096,16 +5759,14 @@ function handleAction(action, el) {
       const set = getSet(item, id);
       if (!item || !set) break;
       const idx = item.sets.findIndex((s) => s.id === set.id);
-      item.sets.splice(idx + 1, 0, {
-        id: uid(), weight: set.weight, reps: set.reps,
-        rir: '',
-        durationSec: set.durationSec ?? null,
-        speedKmh: set.speedKmh ?? null, inclinePct: set.inclinePct ?? null,
-        tag: setTag(set)
-      });
+      // Факт не копируем: новый подход начинается пустым, цель остаётся подсказкой.
+      const copy = blankSet(itemType(item));
+      copy.goal = set.goal ? { ...set.goal } : null;
+      copy.tag = setTag(set);
+      item.sets.splice(idx + 1, 0, copy);
       saveData();
       render();
-      toast('Подход скопирован');
+      toast('Добавлен пустой подход с той же целью');
       break;
     }
 
@@ -5187,6 +5848,7 @@ function handleAction(action, el) {
               exerciseId: it.exerciseId || null,
               name: it.name,
               type: itemType(it),
+              equipment: exerciseEquipment(it),
               note: it.note || '',
               restSeconds: it.restSeconds ?? null,
               ...groupFieldsFor(it),
@@ -5197,6 +5859,9 @@ function handleAction(action, el) {
                 rir: '',
                 durationSec: s.durationSec ?? null,
                 speedKmh: s.speedKmh ?? null, inclinePct: s.inclinePct ?? null,
+                distanceKm: s.distanceKm ?? null, paceSecPerKm: s.paceSecPerKm ?? null,
+                profile: isCardioType(it) ? (s.profile || 'steady') : null,
+                goal: s.goal ? { ...s.goal } : null,
                 tag: setTag(s)
               }))
             })))
@@ -5218,11 +5883,21 @@ function handleAction(action, el) {
       }
       data.exercises.push({
         id: uid(), name: ex.name, createdAt: dateStr(), type: ex.type || 'weight',
-        ...catalogFields(ex)
+        ...catalogFields(ex), equipment: guessEquipment(ex.name, ex.type)
       });
       saveData();
       render();
       toast(`Добавлено: ${ex.name}`, 'success');
+      break;
+    }
+
+    case 'toggle-popular-block': {
+      data.showPopularExercises = data.showPopularExercises === false;
+      saveData();
+      render();
+      toast(data.showPopularExercises
+        ? 'Блок популярных упражнений показан'
+        : 'Блок популярных упражнений скрыт — вернуть можно кнопкой «Показать популярные»', 'success');
       break;
     }
 
@@ -5257,7 +5932,7 @@ function handleAction(action, el) {
         onConfirm: () => {
           missing.forEach((e) => data.exercises.push({
             id: uid(), name: e.name, createdAt: dateStr(), type: e.type || 'weight',
-            ...catalogFields(e)
+            ...catalogFields(e), equipment: guessEquipment(e.name, e.type)
           }));
           saveData();
           render();
@@ -5290,7 +5965,8 @@ function handleAction(action, el) {
           const type = $('#new-ex-type', root)?.value || 'weight';
           data.exercises.push({
             id: uid(), name, createdAt: dateStr(), type,
-            groups: g.groups, primaries: g.primaries, primary: g.primary, groupsManual: g.groupsManual
+            groups: g.groups, primaries: g.primaries, primary: g.primary, groupsManual: g.groupsManual,
+            equipment: guessEquipment(name, type)
           });
           saveData();
           render();
@@ -5304,6 +5980,39 @@ function handleAction(action, el) {
       ui.exerciseGroupFilter = el.dataset.group;
       render({ focusKey: 'library-search' });
       break;
+
+    case 'exercise-more': {
+      const ex = getExercise(id);
+      if (!ex) break;
+      const actions = [
+        ['edit-exercise-groups', 'layers', 'Группы мышц'],
+        ['rename-exercise', 'edit', 'Переименовать'],
+        ['delete-exercise', 'trash', 'Удалить упражнение']
+      ];
+      openModal({
+        title: 'Действия с упражнением',
+        body: `<p class="small muted mb-12">${esc(ex.name)}</p>
+          ${actions.map(([a, icon, label]) => `<button type="button" class="btn btn-soft btn-block mb-8 item-action-btn" data-action="exercise-extra" data-extra="${a}" data-id="${id}">${ic(icon, 'sm')} ${label}</button>`).join('')}`,
+        hideCancel: true,
+        confirmText: 'Закрыть'
+      });
+      break;
+    }
+
+    case 'exercise-extra': {
+      const realAction = el.dataset.extra;
+      const exerciseId = el.dataset.id;
+      closeModal();
+      handleAction(realAction, { dataset: { id: exerciseId, action: realAction } });
+      break;
+    }
+
+    case 'toggle-exercise-groups': {
+      if (ui.expandedExerciseGroups.has(id)) ui.expandedExerciseGroups.delete(id);
+      else ui.expandedExerciseGroups.add(id);
+      render();
+      break;
+    }
 
     case 'edit-exercise-type': {
       const ex = getExercise(id);
@@ -5323,6 +6032,33 @@ function handleAction(action, el) {
           return true;
         }
       });
+      break;
+    }
+
+    case 'edit-exercise-equipment': {
+      const ex = getExercise(id);
+      if (!ex) break;
+      const current = exerciseEquipment(ex);
+      openModal({
+        title: `Оборудование: ${ex.name}`,
+        body: `<div class="small muted mb-12">Нужно для подбора замены, когда тренажёр занят. Настройте подпись под своё упражнение.</div>
+          <div class="picker-list">${EQUIPMENT.map((eq) => `
+            <button type="button" class="btn ${eq.id === current ? 'btn-primary' : 'btn-soft'} btn-block" style="justify-content:flex-start" data-action="set-equipment" data-id="${ex.id}" data-equipment="${eq.id}">${esc(eq.label)}</button>`).join('')}</div>`,
+        confirmText: 'Готово',
+        hideCancel: true,
+        onConfirm: () => true
+      });
+      break;
+    }
+
+    case 'set-equipment': {
+      const ex = getExercise(id);
+      if (ex && EQUIPMENT.some((e) => e.id === el.dataset.equipment)) {
+        ex.equipment = el.dataset.equipment;
+        saveData();
+      }
+      closeModal();
+      render();
       break;
     }
 
@@ -5448,6 +6184,7 @@ function handleAction(action, el) {
           exerciseId: payload.id || null,
           name: payload.name,
           type: payload.type || 'weight',
+          equipment: payload.equipment || guessEquipment(payload.name, payload.type),
           ...groupFieldsFor(payload),
           note: '',
           restSeconds: null,
@@ -5472,15 +6209,8 @@ function handleAction(action, el) {
       const tpl = getTemplate(ui.templateId);
       const item = tpl?.items.find((it) => it.id === id);
       if (!item) break;
-      const last = item.sets[item.sets.length - 1] || { weight: '', reps: '' };
-      item.sets.push({
-        id: uid(), weight: last.weight ?? '', reps: last.reps ?? '',
-        rir: '',
-        durationSec: last.durationSec ?? null,
-        speedKmh: isCardioType(item) ? (last.speedKmh ?? null) : null,
-        inclinePct: isCardioType(item) ? (last.inclinePct ?? null) : null,
-        tag: 'normal'
-      });
+      // В шаблоне каждый новый подход — пустая цель, без копирования предыдущей.
+      item.sets.push(blankSet(itemType(item)));
       saveData();
       render();
       break;
@@ -5492,13 +6222,9 @@ function handleAction(action, el) {
       const set = item?.sets.find((s) => s.id === el.dataset.set);
       if (!item || !set) break;
       const idx = item.sets.findIndex((s) => s.id === set.id);
-      item.sets.splice(idx + 1, 0, {
-        id: uid(), weight: set.weight, reps: set.reps,
-        rir: '',
-        durationSec: set.durationSec ?? null,
-        speedKmh: set.speedKmh ?? null, inclinePct: set.inclinePct ?? null,
-        tag: setTag(set)
-      });
+      const copy = blankSet(itemType(item));
+      copy.tag = setTag(set);
+      item.sets.splice(idx + 1, 0, copy);
       saveData();
       render();
       break;
@@ -5533,7 +6259,7 @@ function handleAction(action, el) {
       if (!next) { toast('Сначала настройте план', 'error'); ui.view = 'plan'; render(); break; }
       const nw = workoutFromTemplate(next.template, {
         planTemplateId: next.template.id, planSlot: next.slot
-      }, true);
+      });
       data.workouts.push(nw);
       saveData();
       ui.workoutId = nw.id;
@@ -5652,6 +6378,19 @@ function handleAction(action, el) {
     case 'progress-tab':
       ui.progressTab = el.dataset.tab;
       render();
+      break;
+
+    case 'progress-picker-mode':
+      ui.progressPickerMode = el.dataset.mode;
+      ui.progressExerciseSearch = '';
+      render({ focusKey: 'progress-exercise-search' });
+      break;
+
+    case 'pick-progress-exercise':
+      ui.progressExerciseId = el.dataset.key;
+      recordExerciseUse(el.dataset.key);
+      saveData();
+      render({ focusKey: 'progress-exercise-search' });
       break;
 
     case 'metric':
@@ -6256,7 +6995,13 @@ document.addEventListener('click', (e) => {
       if (result !== false) closeModal();
       return;
     }
-    if (a === 'use-template' || a === 'plan-set-slot' || a === 'rest-rir') {
+    // Действия внутри модалки должны доходить до handleAction — иначе списки
+    // выбора (оборудование, замена упражнения и т.п.) выглядят, но не работают.
+    const modalActions = new Set([
+      'use-template', 'plan-set-slot', 'rest-rir',
+      'set-equipment', 'replacement-pick', 'item-extra', 'exercise-extra'
+    ]);
+    if (modalActions.has(a)) {
       handleAction(a, el);
       return;
     }
@@ -6271,8 +7016,10 @@ const liveFields = new Set([
   'template-weight', 'template-reps', 'template-rir', 'template-duration',
   'template-duration-min', 'template-speed', 'template-incline',
   'warmup-duration', 'template-warmup-duration',
-  'item-note', 'workout-note', 'template-name', 'reminder-time',
-  'volume-min', 'volume-max', 'range-min', 'range-max'
+  'item-note', 'workout-note', 'template-name', 'reminder-time', 'body-weight',
+  'volume-min', 'volume-max', 'range-min', 'range-max',
+  'distance', 'pace', 'cardio-profile',
+  'template-distance', 'template-pace', 'template-cardio-profile'
 ]);
 const fieldTimers = new Map();
 
@@ -6342,6 +7089,13 @@ function applyField(t, announcePR = false) {
     if (tpl) { tpl.name = t.value.trim() || 'Шаблон'; saveData(); }
     return true;
   }
+  if (field === 'body-weight') {
+    const v = num(t.value);
+    data.settings.bodyWeightKg = v !== null && v > 0 ? Math.min(500, Math.round(v * 10) / 10) : null;
+    if (v !== null && data.settings.bodyWeightKg !== v) t.value = fmtNum(data.settings.bodyWeightKg);
+    saveData();
+    return true;
+  }
   if (field === 'rest-seconds') {
     const v = Math.min(600, Math.max(10, Number(t.value) || 90));
     data.settings.restSeconds = v;
@@ -6367,6 +7121,17 @@ function applyField(t, announcePR = false) {
     const set = getSet(item, t.dataset.id);
     if (!set) return true;
     set.tag = SET_TAGS.some((x) => x.id === t.value) ? t.value : 'normal';
+    saveData();
+    render();
+    return true;
+  }
+  if (field === 'cardio-profile' || field === 'template-cardio-profile') {
+    const template = field === 'template-cardio-profile';
+    const host = template ? getTemplate(ui.templateId) : getWorkout(ui.workoutId);
+    const item = template ? host?.items.find((it) => it.id === t.dataset.id) : getItem(host, t.dataset.item);
+    const set = getSet(item, template ? t.dataset.set : t.dataset.id);
+    if (!set) return true;
+    set.profile = CARDIO_PROFILES.some((p) => p.id === t.value) ? t.value : 'steady';
     saveData();
     render();
     return true;
@@ -6425,7 +7190,8 @@ function applyField(t, announcePR = false) {
     return true;
   }
   if (field === 'template-weight' || field === 'template-reps' || field === 'template-duration' ||
-      field === 'template-duration-min' || field === 'template-speed' || field === 'template-incline') {
+      field === 'template-duration-min' || field === 'template-speed' || field === 'template-incline' ||
+      field === 'template-distance' || field === 'template-pace') {
     const tpl = getTemplate(ui.templateId);
     const item = tpl?.items.find((it) => it.id === t.dataset.id);
     const set = item?.sets.find((s) => s.id === t.dataset.set);
@@ -6433,14 +7199,18 @@ function applyField(t, announcePR = false) {
     const key = field === 'template-weight' ? 'weight'
       : field === 'template-reps' ? 'reps'
         : field === 'template-speed' ? 'speedKmh'
-          : field === 'template-incline' ? 'inclinePct' : 'durationSec';
+          : field === 'template-incline' ? 'inclinePct'
+            : field === 'template-distance' ? 'distanceKm'
+              : field === 'template-pace' ? 'paceSecPerKm' : 'durationSec';
     const value = num(t.value);
     if (value === null && t.value !== '') {
-      t.value = key === 'durationSec' && field === 'template-duration-min' ? fmtMinutes(set.durationSec) : (set[key] ?? '');
+      t.value = field === 'template-duration-min' ? fmtMinutes(set.durationSec)
+        : field === 'template-pace' ? fmtMinutes(set.paceSecPerKm) : (set[key] ?? '');
       toast('Введите корректное число', 'error');
       return true;
     }
     if (field === 'template-duration-min') set.durationSec = value === null ? '' : Math.max(0, Math.round(value * 60));
+    else if (field === 'template-pace') set.paceSecPerKm = value === null ? '' : Math.max(0, Math.round(value * 60));
     else set[key] = value === null ? '' : key === 'durationSec' ? Math.max(0, Math.round(value)) : value;
     saveData();
     return true;
@@ -6462,26 +7232,39 @@ function applyField(t, announcePR = false) {
     return true;
   }
   if (field === 'weight' || field === 'reps' || field === 'duration' ||
-      field === 'duration-min' || field === 'speed' || field === 'incline') {
+      field === 'duration-min' || field === 'speed' || field === 'incline' ||
+      field === 'distance' || field === 'pace') {
     const workout = getWorkout(ui.workoutId);
     const item = getItem(workout, t.dataset.item);
     const set = getSet(item, t.dataset.id);
     if (!set) return true;
     const key = field === 'duration' || field === 'duration-min' ? 'durationSec'
-      : field === 'speed' ? 'speedKmh' : field === 'incline' ? 'inclinePct' : field;
+      : field === 'speed' ? 'speedKmh' : field === 'incline' ? 'inclinePct'
+        : field === 'distance' ? 'distanceKm' : field === 'pace' ? 'paceSecPerKm' : field;
     const value = num(t.value);
     if (value === null && t.value !== '') {
-      t.value = key === 'durationSec' && field === 'duration-min' ? fmtMinutes(set.durationSec) : (set[key] ?? '');
+      t.value = field === 'duration-min' ? fmtMinutes(set.durationSec)
+        : field === 'pace' ? fmtMinutes(set.paceSecPerKm) : (set[key] ?? '');
       toast('Введите корректное число', 'error');
       return true;
     }
     // Правка уже заполненного подхода не должна запускать отдых — только новый ввод.
     // Состояние поля запоминается на focusin: к моменту change/Enter set.reps уже
     // обновлён обработчиком input, и проверка по нему всегда давала false.
-    const firstReps = (field === 'reps' || field === 'duration' || field === 'duration-min') && t.dataset.repsWasEmpty === '1';
+    const firstReps = (field === 'reps' || field === 'duration' || field === 'duration-min' ||
+      field === 'pace' || field === 'distance') && t.dataset.repsWasEmpty === '1';
     if (field === 'duration-min') set.durationSec = value === null ? '' : Math.max(0, Math.round(value * 60));
+    else if (field === 'pace') set.paceSecPerKm = value === null ? '' : Math.max(0, Math.round(value * 60));
     else set[key] = value === null ? '' : key === 'durationSec' ? Math.max(0, Math.round(value)) : value;
+    if (value !== null && value > 0) {
+      if (ensureWorkoutStarted(workout)) refreshWorkoutDurationCard(workout);
+      recordExerciseUse(exerciseKey(item));
+    }
     saveData();
+
+    if (field === 'weight' || field === 'reps' || field === 'duration' || field === 'duration-min') {
+      refreshWorkoutMuscleVolume(workout);
+    }
 
     if (announcePR && field === 'weight' && value !== null && value > 0 && !isWarmup(set)) {
       const key = exerciseKey(item);
@@ -6521,6 +7304,16 @@ document.addEventListener('input', (e) => {
   if (t.id === 'library-search') {
     ui.exerciseFilter = t.value;
     render({ focusKey: 'library-search' });
+    return;
+  }
+  if (t.id === 'history-search') {
+    ui.workoutSearch = t.value;
+    render({ focusKey: 'history-search' });
+    return;
+  }
+  if (t.id === 'progress-exercise-search') {
+    ui.progressExerciseSearch = t.value;
+    render({ focusKey: 'progress-exercise-search' });
     return;
   }
   const field = t.dataset.field;
@@ -6600,7 +7393,7 @@ document.addEventListener('change', (e) => {
     return;
   }
 
-  if (t.id === 'progress-exercise') { ui.progressExerciseId = t.value; render(); return; }
+  if (t.id === 'library-equipment') { ui.exerciseEquipmentFilter = t.value; render(); return; }
   if (t.id === 'progress-group') { ui.progressGroupFilter = t.value; render(); return; }
   if (t.id === 'measurement-metric') { ui.measurementMetric = t.value; render(); return; }
   if (t.id === 'measurement-photo-file') {
@@ -6615,6 +7408,15 @@ document.addEventListener('change', (e) => {
   if (prev) { clearTimeout(prev.id); fieldTimers.delete(key); }
   applyField(t, true);
 });
+
+// Состояние панели популярных упражнений живёт в ui: перерисовка экрана его не сбрасывает.
+// Слушаем в фазе перехвата: toggle у details может не всплывать.
+document.addEventListener('toggle', (e) => {
+  const panel = e.target;
+  if (!panel || typeof panel.matches !== 'function') return;
+  if (panel.matches('.popular-panel')) ui.popularPanelOpen = panel.open;
+  if (panel.matches('.muscle-volume-card')) ui.muscleVolumeOpen = panel.open;
+}, true);
 
 let hiddenAt = 0;
 

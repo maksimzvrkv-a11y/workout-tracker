@@ -162,7 +162,7 @@
 
 * { box-sizing: border-box; }
 
-html, body { margin: 0; padding: 0; }
+html, body { margin: 0; padding: 0; overflow-x: hidden; }
 
 body {
   background: var(--bg);
@@ -278,6 +278,37 @@ label.field > span { display: block; margin-bottom: 6px; }
 .card-title { font-weight: 700; font-size: 17px; }
 .card-sub { color: var(--muted); font-size: 13px; margin-top: 3px; }
 
+/* Карточка упражнения в библиотеке: текст и чипы на всю ширину, действия — компактной строкой. */
+.exercise-card { padding: 10px 12px; margin-bottom: 10px; }
+.exercise-card-head { display: flex; align-items: flex-start; gap: 8px; }
+.exercise-card-info { flex: 1; min-width: 0; }
+.exercise-card-head .card-title { font-size: 16px; line-height: 1.2; overflow-wrap: anywhere; }
+.exercise-card-head .card-sub { font-size: 12px; margin-top: 2px; }
+.exercise-card-more { flex: none; }
+.exercise-card-actions { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
+.exercise-card-actions .btn { min-height: 40px; }
+.exercise-card-chips { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 6px; }
+.exercise-card-chips .muscle-chip { max-width: 100%; overflow: hidden; text-overflow: ellipsis; }
+.exercise-card-chips .chip-toggle {
+  position: relative;
+  overflow: visible;
+  min-height: 0;
+  height: 20px;
+  padding: 3px 8px;
+  background: var(--primary-soft);
+  color: var(--primary);
+  font-weight: 700;
+  flex: none;
+}
+/* У «+N» только узкий чип, но область нажатия не меньше 40×40. */
+.exercise-card-chips .chip-toggle::after {
+  content: '';
+  position: absolute;
+  inset: -11px -4px;
+  min-width: 40px;
+  min-height: 40px;
+}
+
 .empty {
   text-align: center;
   padding: 34px 18px;
@@ -290,6 +321,7 @@ label.field > span { display: block; margin-bottom: 6px; }
 
 .page-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 16px; }
 .page-head h1 { margin: 0; }
+.popular-toggle { flex: none; min-height: 40px; }
 .back-btn { margin-bottom: 14px; }
 
 /* Bottom nav */
@@ -390,6 +422,12 @@ label.field > span { display: block; margin-bottom: 6px; }
 .warmup-note { grid-column: 1 / -1; margin-top: -4px; }
 .exercise-block { border-top: 1px solid var(--border); padding-top: 14px; margin-top: 14px; }
 .exercise-block:first-child { border-top: 0; padding-top: 0; margin-top: 0; }
+/* Длинное название переносится на всю ширину и не заходит под кнопки. */
+.exercise-title { overflow-wrap: anywhere; line-height: 1.3; }
+.item-actions { gap: 6px; }
+/* Крупная кнопка открывает модалку: поповер больше не уезжает за край экрана. */
+.item-actions .item-more-btn { min-height: 44px; padding: 0 14px; }
+.item-action-btn { justify-content: flex-start; }
 .pr-badge { display: inline-block; font-size: 11px; font-weight: 700; color: var(--success); background: var(--surface-2); background: color-mix(in srgb, var(--success) 14%, transparent); padding: 2px 7px; border-radius: 20px; }
 .prev-hint { font-size: 12px; color: var(--primary); margin-top: 5px; }
 .set-tools { margin: -2px 0 8px 32px; gap: 6px; }
@@ -440,6 +478,11 @@ select.inline-input.set-tag { min-width: 104px; }
 .group-stat { margin-bottom: 14px; }
 .group-bar { height: 6px; background: var(--surface-2); border-radius: 6px; margin-top: 6px; overflow: hidden; }
 .group-bar span { display: block; height: 100%; background: var(--primary); border-radius: 6px; }
+.muscle-volume-card > summary { display: flex; align-items: center; justify-content: space-between; gap: 8px; cursor: pointer; }
+.muscle-volume-card > summary .card-title { margin: 0; }
+.muscle-volume-card[open] > summary { margin-bottom: 10px; }
+.muscle-volume-row { margin-bottom: 10px; }
+.muscle-volume-list .muscle-volume-row:last-child { margin-bottom: 0; }
 
 /* Tabs */
 .tabs { display: flex; gap: 6px; overflow-x: auto; padding-bottom: 4px; margin-bottom: 14px; scrollbar-width: none; }
@@ -566,6 +609,25 @@ button.heat-cell { min-height: 0; padding: 0; border: 0; flex: none; }
   .measure-values { grid-template-columns: repeat(3, minmax(0, 1fr)); }
   .photo-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
 }
+
+/* Быстрый выбор упражнения, поиск и сводка динамики */
+.tabs-scroll { padding-bottom: 6px; }
+.exercise-picker-card { padding: 14px; }
+.exercise-picker-card h3 { font-size: 16px; }
+.exercise-pick-list { display: flex; flex-wrap: wrap; gap: 7px; max-height: 190px; overflow-y: auto; }
+.exercise-pick-chip {
+  min-height: 34px; padding: 6px 11px; max-width: 100%;
+  border: 1px solid var(--border); border-radius: 18px;
+  background: var(--surface-2); color: var(--text); font-size: 13px;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.exercise-pick-chip.active { background: var(--primary); border-color: var(--primary); color: var(--primary-contrast); font-weight: 700; }
+.exercise-picker-card input[type="search"] { min-height: 40px; }
+.set-tools .tiny, .set-tools select.inline-input { max-width: 100%; }
+.set-row label.tiny { display: inline-flex; align-items: center; gap: 3px; }
+.set-row label.tiny input { width: 58px; min-height: 30px; padding: 2px 5px; font-size: 12px; text-align: center; }
+.cardio-row { flex-wrap: wrap; }
+.picker-list button span.small { display: block; margin-top: 2px; }
 
 @media (min-width: 600px) {
   #app { padding-left: 20px; padding-right: 20px; }
