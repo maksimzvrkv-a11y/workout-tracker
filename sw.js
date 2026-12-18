@@ -1,4 +1,4 @@
-const CACHE = 'workout-tracker-v40';
+const CACHE = 'workout-tracker-v41';
 const ASSETS = [
   './',
   './index.html',
