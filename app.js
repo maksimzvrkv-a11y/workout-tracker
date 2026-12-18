@@ -63,6 +63,23 @@ const VOLUME_TARGETS = {
 };
 const WEEKDAY_LABELS = ['Пн', 'Вт', 'Ср', 'Чт', 'Пт', 'Сб', 'Вс'];
 
+// Пресеты групповых дней: цели задаются в подходах на группу.
+// erectors из ТЗ в текущей модели мышц отсутствует (разгибатели спины убраны),
+// поэтому normalizeGroupTargets отбрасывает неизвестную группу при сохранении.
+const GROUP_DAY_PRESETS = [
+  { id: 'upper', name: 'Верх тела', targets: {
+    upper_chest: 2, mid_chest: 3, lats: 4, rhomboids: 2,
+    front_delt: 2, side_delt: 2, biceps: 3, triceps: 3
+  } },
+  { id: 'lower', name: 'Низ тела', targets: {
+    quads: 4, hamstrings: 3, glutes: 3, calves: 2, abs: 3, erectors: 2
+  } },
+  { id: 'fullbody', name: 'Фулбоди', targets: {
+    mid_chest: 3, lats: 3, quads: 3, hamstrings: 2, glutes: 2,
+    front_delt: 1, biceps: 2, triceps: 2, abs: 2
+  } }
+];
+
 // Замеры тела: значения хранятся в сантиметрах, вес — в килограммах, жир — в процентах.
 const MEASURE_FIELDS = [
   { id: 'weight', label: 'Вес, кг', step: '0,1', graph: 'Вес' },
@@ -519,7 +536,7 @@ function defaults() {
     },
     // План живёт внутри data: попадает в JSON и в шифрованный контейнер.
     plan: {
-      mode: 'rotation', days: [1, 3, 5], slots: [], startIndex: 0,
+      mode: 'rotation', days: [1, 3, 5], slots: [], groupSlots: {}, startIndex: 0,
       targets: {}, ranges: {}, deload: { active: false, until: null, autoKey: null }
     },
     // Замеры и фото тоже лежат внутри data — без отдельного localStorage-ключа.
@@ -570,7 +587,25 @@ function normalizeData(raw) {
     ? Array.from(new Set(plan.days.map(Number).filter((n) => n >= 1 && n <= 7))).sort((a, b) => a - b)
     : [1, 3, 5];
   if (!plan.days.length) plan.days = [1, 3, 5];
-  plan.slots = Array.isArray(plan.slots) ? plan.slots.filter((id) => typeof id === 'string' && id) : [];
+  // Слот может быть шаблоном (id в slots) или днём по группам мышц (groupSlots[index]).
+  plan.slots = Array.isArray(plan.slots) ? plan.slots.map((id) => (typeof id === 'string' ? id : '')) : [];
+  const rawGroupSlots = plan.groupSlots && typeof plan.groupSlots === 'object' && !Array.isArray(plan.groupSlots)
+    ? plan.groupSlots : {};
+  plan.groupSlots = {};
+  Object.keys(rawGroupSlots).forEach((key) => {
+    const index = Number(key);
+    const entry = rawGroupSlots[key];
+    if (!Number.isInteger(index) || index < 0 || !entry || typeof entry !== 'object') return;
+    const targets = normalizeGroupTargets(entry.targets);
+    if (!Object.keys(targets).length) return;
+    plan.groupSlots[index] = {
+      id: typeof entry.id === 'string' && entry.id ? entry.id : uid(),
+      name: typeof entry.name === 'string' && entry.name.trim() ? entry.name.trim().slice(0, 80) : `День ${index + 1}`,
+      targets
+    };
+  });
+  const maxSlot = Math.max(plan.slots.length, ...Object.keys(plan.groupSlots).map((n) => Number(n) + 1), 0);
+  while (plan.slots.length < maxSlot) plan.slots.push('');
   plan.startIndex = Number.isInteger(plan.startIndex) && plan.startIndex >= 0 ? plan.startIndex : 0;
   plan.targets = { ...VOLUME_TARGETS, ...((plan.targets && typeof plan.targets === 'object') ? plan.targets : {}) };
   Object.keys(plan.targets).forEach((g) => {
@@ -709,6 +744,9 @@ function normalizeData(raw) {
     // Привязка к плану нужна, чтобы ротация считалась по фактически выполненным слотам.
     w.planTemplateId = typeof w.planTemplateId === 'string' && w.planTemplateId ? w.planTemplateId : null;
     w.planSlot = Number.isInteger(w.planSlot) && w.planSlot >= 0 ? w.planSlot : null;
+    w.planGroupId = typeof w.planGroupId === 'string' && w.planGroupId ? w.planGroupId : null;
+    w.planGroupName = typeof w.planGroupName === 'string' ? w.planGroupName : '';
+    w.planGroupTargets = normalizeGroupTargets(w.planGroupTargets);
     w.warmup = normalizeWarmup(w.warmup);
     w.items = Array.isArray(w.items) ? w.items : [];
     w.items.forEach((it) => {
@@ -1464,7 +1502,8 @@ const CSV_COLUMNS = [
   'date', 'exercise', 'exercise_id', 'type', 'groups', 'primary_groups', 'primary_group', 'weight', 'reps',
   'set_duration_sec', 'tag', 'rest_sec', 'item_note', 'workout_note', 'duration_sec',
   'started_at', 'finished_at', 'rir', 'speed_kmh', 'incline_pct',
-  'distance_km', 'pace_sec_per_km', 'cardio_profile', 'equipment'
+  'distance_km', 'pace_sec_per_km', 'cardio_profile', 'equipment',
+  'plan_day', 'plan_targets', 'plan_actual'
 ];
 
 function normalizeGroups(value) {
@@ -1477,6 +1516,17 @@ function normalizeGroups(value) {
     else if (GROUP_LABELS[id]) ids.push(id);
   });
   return [...new Set(ids)];
+}
+
+// Цели группового дня: { groupId: подходы }. Ноль и мусор отбрасываем.
+function normalizeGroupTargets(value) {
+  const out = {};
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return out;
+  Object.keys(value).forEach((id) => {
+    const sets = Math.round(Number(value[id]));
+    if (GROUP_LABELS[id] && Number.isFinite(sets) && sets >= 1) out[id] = Math.min(20, sets);
+  });
+  return out;
 }
 
 function normalizePrimaries(value, groups, fallback = null) {
@@ -1786,6 +1836,21 @@ function cloneItemsWithSupersets(items) {
 // Единый путь создания тренировки из шаблона: обычный старт и старт из плана.
 // Шаблон хранит цель, тренировка — только факт. Значения шаблона уходят в goal
 // и показываются плейсхолдерами, поэтому новая тренировка всегда пустая.
+function workoutFromGroupDay(day, extra = {}) {
+  return {
+    id: uid(),
+    date: dateStr(),
+    notes: '',
+    ...extra,
+    planTemplateId: null,
+    planGroupId: day?.id || null,
+    planGroupName: day?.name || 'День по группам',
+    planGroupTargets: normalizeGroupTargets(day?.targets),
+    warmup: cloneWarmup(null),
+    items: []
+  };
+}
+
 function workoutFromTemplate(tpl, extra = {}) {
   return {
     id: uid(),
@@ -2119,22 +2184,171 @@ function planTemplates() {
   return data.plan.slots.map((id) => getTemplate(id)).filter(Boolean);
 }
 
+function planGroupSlot(index) {
+  return data.plan?.groupSlots?.[index] || null;
+}
+
+function planSlotCount() {
+  let max = data.plan?.slots?.length || 0;
+  Object.keys(data.plan?.groupSlots || {}).forEach((key) => {
+    const index = Number(key);
+    if (Number.isInteger(index) && index >= 0) max = Math.max(max, index + 1);
+  });
+  return max;
+}
+
+function planSlotAt(index) {
+  const template = getTemplate(data.plan.slots[index]);
+  const group = planGroupSlot(index);
+  if (!template && !group) return null;
+  return { index, template, group, kind: template ? 'template' : 'groups' };
+}
+
+function planSlotEntries() {
+  const entries = [];
+  for (let i = 0; i < planSlotCount(); i++) {
+    const entry = planSlotAt(i);
+    if (entry) entries.push(entry);
+  }
+  return entries;
+}
+
+function planTargetsText(targets) {
+  return MUSCLE_GROUPS.filter((g) => targets && targets[g.id])
+    .map((g) => `${g.label} ${targets[g.id]}`).join(' · ');
+}
+
+function dayGroupChipsHtml(selected = []) {
+  const chosen = normalizeGroups(selected);
+  return `<div class="group-filter" id="day-group-chips">
+    ${MUSCLE_GROUPS.map((g) => `<button type="button" data-action="day-group-toggle" data-group="${g.id}" class="muscle-filter ${chosen.includes(g.id) ? 'active' : ''}">${esc(g.label)}</button>`).join('')}
+  </div>`;
+}
+
+function readDayGroupChips(root) {
+  return $$('#day-group-chips .muscle-filter.active', root).map((el) => el.dataset.group);
+}
+
+function updateDayGroupHint(root = null) {
+  const scope = root || document;
+  const hint = $('#day-group-hint', scope);
+  if (!hint) return;
+  const active = $$('#day-group-chips .muscle-filter.active', scope).length;
+  if (active > 0) {
+    hint.textContent = `Выбрано групп: ${active}`;
+    hint.classList.add('hidden');
+  } else {
+    hint.textContent = 'Выберите хотя бы одну группу';
+    hint.classList.remove('hidden');
+  }
+}
+
+function groupDayPresetById(id) {
+  return GROUP_DAY_PRESETS.find((p) => p.id === id) || null;
+}
+
+function openGroupDayEditor(slotIndex, options = {}) {
+  const standalone = options.standalone === true;
+  const existing = standalone ? null : planGroupSlot(slotIndex);
+  const selected = existing ? MUSCLE_GROUPS.filter((g) => existing.targets[g.id]).map((g) => g.id) : [];
+  const defaultName = standalone ? 'Тренировка по группам' : 'День по группам';
+  openModal({
+    title: existing ? 'День по группам мышц' : (standalone ? 'Тренировка по группам' : 'Новый день по группам мышц'),
+    body: `
+      <label class="field"><span>Название дня</span>
+        <input type="text" id="day-name" value="${esc(existing?.name || defaultName)}" placeholder="Например, Верх тела" data-focus-key="day-name" maxlength="80">
+      </label>
+      <div class="row wrap mt-8" id="day-presets">
+        <span class="small muted">Пресеты:</span>
+        ${GROUP_DAY_PRESETS.map((p) => `<button type="button" class="btn btn-soft btn-sm" data-action="day-preset" data-preset="${p.id}">${esc(p.name)}</button>`).join('')}
+      </div>
+      <div class="small muted mt-12 mb-8">Отметьте мышцы, которые тренируете в этот день. Упражнения выберете в зале — приложение покажет, сколько подходов ещё осталось на группу.</div>
+      ${dayGroupChipsHtml(selected)}
+      <div class="small muted mt-8" id="day-group-hint">Выберите хотя бы одну группу</div>
+      <div class="small muted mt-8">Если нужной мышцы нет в списке — выберите ближайшую часть (например, «Середина груди»).</div>`,
+    confirmText: 'Далее',
+    onConfirm: (root) => {
+      const name = ($('#day-name', root)?.value || '').trim() || defaultName;
+      const groups = readDayGroupChips(root);
+      if (!groups.length) { toast('Выберите хотя бы одну группу мышц', 'error'); return false; }
+      const preset = groupDayPresetById(root.dataset?.preset || '');
+      const presetTargets = preset ? normalizeGroupTargets(preset.targets) : {};
+      const targets = {};
+      groups.forEach((g) => {
+        targets[g] = presetTargets[g] || existing?.targets?.[g] || 3;
+      });
+      setTimeout(() => openGroupDaySetsEditor(slotIndex, {
+        id: existing?.id || uid(), name, targets, groups
+      }, options), 0);
+      return true;
+    }
+  });
+  updateDayGroupHint();
+}
+
+function openGroupDaySetsEditor(slotIndex, draft, options = {}) {
+  openModal({
+    title: 'Подходы на группы',
+    body: `
+      <div class="small muted mb-12">${esc(draft.name)} · сколько рабочих подходов запланировать на каждую группу. Упражнения и оборудование выберете уже в зале.</div>
+      ${draft.groups.map((id) => `
+        <div class="day-target-row">
+          <span class="grow">${esc(groupLabel(id))}</span>
+          <input type="number" id="day-sets-${id}" min="1" max="20" step="1" inputmode="numeric" value="${draft.targets[id] || 3}" aria-label="Подходов на ${esc(groupLabel(id))}">
+        </div>`).join('')}
+      <div class="small muted mt-12">Подходы засчитываются по группам мышц выбранных упражнений: основная мышца — 1 подход, остальные задействованные — 0,5. Разминочные подходы не входят в зачёт.</div>`,
+    confirmText: 'Сохранить',
+    onConfirm: (root) => {
+      const targets = {};
+      draft.groups.forEach((id) => {
+        const v = Math.round(Number($(`#day-sets-${id}`, root)?.value));
+        targets[id] = Number.isFinite(v) && v >= 1 ? Math.min(20, v) : 3;
+      });
+      if (options.standalone) {
+        // Разовая тренировка по группам не создаёт слот в data.plan.
+        const nw = workoutFromGroupDay({ ...draft, targets }, { planSlot: null });
+        data.workouts.push(nw);
+        saveData();
+        ui.workoutId = nw.id;
+        ui.view = 'workout';
+        render();
+        toast(`Начата тренировка: ${draft.name}`, 'success');
+        return true;
+      }
+      const index = Number.isInteger(slotIndex) ? slotIndex : planSlotCount();
+      while (data.plan.slots.length <= index) data.plan.slots.push('');
+      data.plan.slots[index] = '';
+      if (!data.plan.groupSlots || typeof data.plan.groupSlots !== 'object') data.plan.groupSlots = {};
+      data.plan.groupSlots[index] = { id: draft.id, name: draft.name, targets };
+      saveData();
+      render();
+      toast(`Слот ${index + 1}: ${draft.name}`, 'success');
+      return true;
+    }
+  });
+}
+
 // Ротация считается по фактически выполненным слотам: пропущенный день не создаёт долг.
 function planNextIndex() {
-  const list = planTemplates();
-  if (!list.length) return 0;
-  const ids = list.map((t) => t.id);
+  const entries = planSlotEntries();
+  if (!entries.length) return 0;
   const last = data.workouts
-    .filter((w) => workoutHasData(w) && ids.includes(w.planTemplateId) && w.date <= dateStr())
+    .filter((w) => workoutHasData(w) && w.date <= dateStr() &&
+      ((Number.isInteger(w.planSlot) && w.planSlot >= 0) || w.planTemplateId))
     .sort((a, b) => b.date.localeCompare(a.date) || b.id.localeCompare(a.id))[0];
-  if (!last) return data.plan.startIndex % list.length;
-  const i = ids.indexOf(last.planTemplateId);
-  return i < 0 ? data.plan.startIndex % list.length : (i + 1) % list.length;
+  if (last) {
+    let pos = Number.isInteger(last.planSlot) ? entries.findIndex((e) => e.index === last.planSlot) : -1;
+    if (pos < 0 && last.planTemplateId) {
+      pos = entries.findIndex((e) => e.template && e.template.id === last.planTemplateId);
+    }
+    if (pos >= 0) return entries[(pos + 1) % entries.length].index;
+  }
+  return entries[data.plan.startIndex % entries.length].index;
 }
 
 function planNext(date = new Date()) {
-  const list = planTemplates();
-  if (!list.length) return null;
+  const entries = planSlotEntries();
+  if (!entries.length) return null;
   const today = dateStr(date);
 
   if (data.plan.mode === 'weekdays') {
@@ -2143,8 +2357,8 @@ function planNext(date = new Date()) {
     const n = weekdayNumber(date);
     const todayIdx = days.indexOf(n);
     if (todayIdx >= 0) {
-      const slot = todayIdx % list.length;
-      return { template: list[slot], slot, isToday: true, day: n, date: today };
+      const entry = entries[todayIdx % entries.length];
+      return { ...entry, slot: entry.index, isToday: true, day: n, date: today };
     }
     const nextDay = days.find((d) => d > n) ?? days[0];
     const nextIdx = days.indexOf(nextDay);
@@ -2152,17 +2366,18 @@ function planNext(date = new Date()) {
     let shift = nextDay - n;
     if (shift <= 0) shift += 7;
     target.setDate(target.getDate() + shift);
-    const slot = nextIdx % list.length;
-    return { template: list[slot], slot, isToday: false, day: nextDay, date: dateStr(target) };
+    const entry = entries[nextIdx % entries.length];
+    return { ...entry, slot: entry.index, isToday: false, day: nextDay, date: dateStr(target) };
   }
 
-  const slot = planNextIndex() % list.length;
-  return { template: list[slot], slot, isToday: true, day: null, date: today };
+  const slot = planNextIndex();
+  const entry = entries.find((e) => e.index === slot) || entries[0];
+  return { ...entry, slot: entry.index, isToday: true, day: null, date: today };
 }
 
 function planTodayDone(date = dateStr()) {
-  const ids = data.plan.slots;
-  return data.workouts.some((w) => w.date === date && ids.includes(w.planTemplateId));
+  return data.workouts.some((w) => w.date === date &&
+    ((Number.isInteger(w.planSlot) && w.planSlot >= 0) || w.planTemplateId));
 }
 
 function planDeloadActive() {
@@ -2238,9 +2453,32 @@ function progressionFor(item, workout) {
   };
 }
 
+// Упражнения, реально выбранные в групповых тренировках за последние дни.
+// Нужны для прогрессии и делоада: шаблоны плана могут вообще не использовать
+// те упражнения, что человек делает в зале.
+function recentGroupExercises(days = 28) {
+  const since = new Date();
+  since.setHours(0, 0, 0, 0);
+  since.setDate(since.getDate() - days);
+  const from = dateStr(since);
+  const map = new Map();
+  data.workouts.forEach((w) => {
+    if (!w || w.date < from) return;
+    const isGroup = !!(w.planGroupId || w.planGroupName ||
+      Object.keys(normalizeGroupTargets(w.planGroupTargets)).length);
+    if (!isGroup) return;
+    (w.items || []).forEach((it) => {
+      const key = exerciseKey(it);
+      if (!map.has(key)) map.set(key, it.name);
+    });
+  });
+  return Array.from(map, ([key, name]) => ({ key, name }));
+}
+
 function planDeloadSuggestion() {
   const keys = new Set();
   planTemplates().forEach((t) => t.items.forEach((it) => keys.add(exerciseKey(it))));
+  recentGroupExercises(28).forEach((it) => keys.add(it.key));
   let worst = 0;
   let name = '';
   keys.forEach((key) => {
@@ -2404,12 +2642,15 @@ function todayPlanCard() {
     </div>`;
   }
   const weekdays = data.plan.mode === 'weekdays';
+  const nextName = next.template?.name || next.group?.name || 'Тренировка';
   const title = next.isToday
-    ? (weekdays ? `Сегодня: ${esc(next.template.name)}` : `Следующая: ${esc(next.template.name)}`)
-    : `Следующий слот: ${weekdayLabel(next.day)} · ${esc(next.template.name)}`;
-  const sub = weekdays
+    ? (weekdays ? `Сегодня: ${esc(nextName)}` : `Следующая: ${esc(nextName)}`)
+    : `Следующий слот: ${weekdayLabel(next.day)} · ${esc(nextName)}`;
+  const baseSub = weekdays
     ? (next.isToday ? `${weekdayLabel(next.day)} · по расписанию` : `${weekdayLabel(next.day)}, ${fmtDate(next.date)}`)
     : 'Плавающая ротация · пропуск не сбрасывает цикл';
+  const sub = [baseSub, next.group ? planTargetsText(next.group.targets) : '']
+    .filter(Boolean).join(' · ');
   const streak = weeklyStreak();
   const deload = planDeloadSuggestion();
   return `<div class="card plan-today">
@@ -2602,6 +2843,7 @@ function viewWorkouts() {
     ${installHintCard()}
     <button type="button" class="btn btn-primary btn-block" data-action="new-workout">${ic('plus')} Новая тренировка</button>
     <button type="button" class="btn btn-soft btn-block mt-8" data-action="pick-template">${ic('layers')} Начать из шаблона</button>
+    <button type="button" class="btn btn-soft btn-block mt-8" data-action="start-group-workout">${ic('dumbbell')} Начать по группам</button>
     <input type="search" id="history-search" data-focus-key="history-search" class="mt-12" placeholder="Поиск по дате, упражнению или заметке" value="${esc(ui.workoutSearch)}" aria-label="Поиск тренировок">
     <div class="small muted mt-8">${workouts.length} ${plural(workouts.length, ['тренировка', 'тренировки', 'тренировок'])}${q ? ' найдено' : ''} · сгруппировано по месяцам</div>
 
@@ -2645,6 +2887,7 @@ function workoutSummaryCard(w) {
       <h3 class="mt-16">Итоги недели</h3>
       <div class="small muted">${week.count} ${plural(week.count, ['тренировка', 'тренировки', 'тренировок'])} · ${fmtNum(week.volume)} кг · ${week.sets} ${plural(week.sets, ['подход', 'подхода', 'подходов'])} · средний RIR ${week.rirAvg === null ? '—' : fmtNum(week.rirAvg)}</div>
       ${fatigue ? `<div class="fatigue-hint mt-8">${esc(fatigue.text)}</div>` : ''}
+      ${groupPlanFactHtml(w)}
     </div>`;
 }
 
@@ -2739,6 +2982,178 @@ function refreshWorkoutDurationCard(w) {
   if (card) card.innerHTML = workoutDurationCardHtml(w);
 }
 
+function workoutGroupProgress(w) {
+  const targets = normalizeGroupTargets(w?.planGroupTargets);
+  const done = {};
+  Object.keys(targets).forEach((id) => { done[id] = 0; });
+  (w?.items || []).forEach((it) => {
+    const groups = itemGroups(it);
+    const primaries = itemPrimaries(it);
+    // Зачёт идёт по рабочим подходам: вес/повторения или длительность
+    // (планка, кардио). Разминочные подходы и теги «разминка» не считаются.
+    const sets = (it.sets || []).filter((s) => !isWarmup(s) &&
+      ((num(s.weight) ?? 0) > 0 || (num(s.reps) ?? 0) > 0 ||
+        (num(s.durationSec) ?? 0) > 0 || (num(s.distanceKm) ?? 0) > 0));
+    groups.forEach((g) => {
+      if (Object.prototype.hasOwnProperty.call(done, g)) {
+        done[g] += sets.length * (primaries.includes(g) ? 1 : 0.5);
+      }
+    });
+  });
+  return { targets, done };
+}
+
+function groupRemainingText(value, target) {
+  const done = Number(value) || 0;
+  const goal = Number(target) || 0;
+  if (done > goal + 1e-9) return 'Цель выполнена';
+  if (done >= goal - 1e-9) return 'Цель закрыта';
+  const remaining = Math.max(0.5, Math.ceil((goal - done) * 2 - 1e-9) / 2);
+  const word = Number.isInteger(remaining)
+    ? plural(remaining, ['подход', 'подхода', 'подходов']) : 'подхода';
+  return `Осталось ${fmtNum(remaining)} ${word}`;
+}
+
+function groupPlanFactHtml(w) {
+  const { targets, done } = workoutGroupProgress(w);
+  const ids = Object.keys(targets).sort((a, b) => groupOrder(a) - groupOrder(b));
+  if (!ids.length) return '';
+  let planTotal = 0;
+  let factTotal = 0;
+  const fmtDiff = (diff) => (diff > 0 ? `+${fmtNum(diff)}` : diff < 0 ? `−${fmtNum(Math.abs(diff))}` : '0');
+  const rows = ids.map((id) => {
+    const plan = targets[id];
+    const fact = Math.round((done[id] || 0) * 100) / 100;
+    planTotal += plan;
+    factTotal += fact;
+    const pct = plan ? Math.round(fact / plan * 100) : 0;
+    return `<div class="row-between small plan-fact-row">
+      <span class="muscle-chip">${esc(groupLabel(id))}</span>
+      <span>план ${plan} · факт ${fmtNum(fact)} · ${pct}% (${fmtDiff(Math.round((fact - plan) * 100) / 100)})</span>
+    </div>`;
+  }).join('');
+  factTotal = Math.round(factTotal * 100) / 100;
+  const totalPct = planTotal ? Math.round(factTotal / planTotal * 100) : 0;
+  return `<div class="plan-fact mt-12">
+    <div class="small muted mb-8">План и факт по группам (взвешенные подходы)</div>
+    ${rows}
+    <div class="small mt-8"><b>Итого:</b> план ${planTotal} · факт ${fmtNum(factTotal)} · ${totalPct}% (${fmtDiff(Math.round((factTotal - planTotal) * 100) / 100)})</div>
+  </div>`;
+}
+
+function workoutGroupPlanCardBody(w) {
+  const targets = normalizeGroupTargets(w?.planGroupTargets);
+  const ids = Object.keys(targets).sort((a, b) => groupOrder(a) - groupOrder(b));
+  const isGroupDay = !!w?.planGroupName || !!w?.planGroupId || ids.length > 0;
+  if (!isGroupDay) return '';
+  const { done } = workoutGroupProgress(w);
+  const allDone = ids.every((id) => (done[id] || 0) >= targets[id]);
+  const warmup = normalizeWarmup(w?.warmup);
+  const wstats = warmupStats(warmup);
+  return `
+    <div class="row-between">
+      <h3 class="mt-0">План по группам мышц</h3>
+      ${allDone ? '<span class="tag">план выполнен</span>' : ''}
+    </div>
+    <div class="small muted mb-12">${esc(w.planGroupName || 'День по группам')} · тренажёр занят? Выберите любое другое упражнение на ту же группу — подходы засчитаются сюда. Разминочные подходы не входят в зачёт.</div>
+    ${warmup.enabled ? `<div class="small muted mb-12" id="group-warmup-note">Разминка отдельно: отмечено ${wstats.doneCount} из ${wstats.total}${wstats.doneSec ? ` · ${durationText(wstats.doneSec)}` : ''} и в зачёт плана по группам не входит.</div>` : ''}
+    ${ids.map((id) => {
+      const target = targets[id];
+      const value = done[id] || 0;
+      const pct = Math.min(100, Math.round(value / Math.max(target, 1) * 100));
+      const status = value >= target ? 'ok' : 'low';
+      const items = (w.items || []).filter((it) => itemGroups(it).includes(id));
+      const remainingText = groupRemainingText(value, target);
+      return `<div class="volume-row plan-group-row" data-plan-group="${id}">
+        <div class="row-between small">
+          <span class="muscle-chip">${esc(groupLabel(id))}</span>
+          <span class="volume-value ${status}">${fmtNum(value)} / ${target} ${plural(target, ['подход', 'подхода', 'подходов'])}</span>
+        </div>
+        <div class="group-bar"><span class="${status}" style="width:${pct}%"></span></div>
+        <div class="row wrap mt-8 group-target-controls">
+          <span class="small muted">Цель, подходов:</span>
+          <button type="button" class="icon-btn sm" data-action="group-target-dec" data-group="${id}" aria-label="Уменьшить цель" ${target <= 1 ? 'disabled' : ''}>−</button>
+          <b class="group-target-value" data-group="${id}">${target}</b>
+          <button type="button" class="icon-btn sm" data-action="group-target-inc" data-group="${id}" aria-label="Увеличить цель" ${target >= 20 ? 'disabled' : ''}>+</button>
+          <button type="button" class="btn btn-ghost btn-sm" data-action="group-target-remove" data-group="${id}">Убрать группу</button>
+        </div>
+        ${items.length ? `<div class="group-plan-items mt-8">
+          ${items.map((it) => `<div class="row-between small group-plan-item">
+            <span class="grow">${esc(it.name)}</span>
+            <button type="button" class="btn btn-soft btn-sm" data-action="find-replacement" data-id="${it.id}" data-group="${id}">Заменить</button>
+          </div>`).join('')}
+        </div>` : ''}
+        <div class="row wrap mt-8">
+          <button type="button" class="btn btn-soft btn-sm" data-action="pick-group-exercise" data-group="${id}">${ic('plus', 'sm')} Подобрать упражнение · ${esc(remainingText)}</button>
+        </div>
+      </div>`;
+    }).join('')}
+    <div class="row wrap mt-12">
+      <button type="button" class="btn btn-soft btn-sm" data-action="group-target-add">${ic('plus', 'sm')} Добавить группу</button>
+    </div>
+    ${groupPlanFactHtml(w)}`;
+}
+
+function workoutGroupPlanCard(w) {
+  const body = workoutGroupPlanCardBody(w);
+  if (!body) return '';
+  return `<div class="card plan-group-card" id="workout-group-plan-card">${body}</div>`;
+}
+
+// Перерисовываем только карточку группового плана: поля ввода ниже не отсоединяются.
+function refreshWorkoutGroupCard(w) {
+  if (ui.view !== 'workout' || getWorkout(ui.workoutId) !== w) return;
+  const card = $('#workout-group-plan-card');
+  if (card) card.innerHTML = workoutGroupPlanCardBody(w);
+}
+
+function addWorkoutItem(target, payload, options = {}) {
+  if (!target || !payload) return null;
+  const item = {
+    id: uid(),
+    exerciseId: payload.id || null,
+    name: payload.name,
+    type: payload.type || 'weight',
+    equipment: payload.equipment || guessEquipment(payload.name, payload.type),
+    note: '',
+    sets: []
+  };
+  const prevItem = lastItemFor(exerciseKey(item), target.id, target.date);
+  item.type = payload.type || prevItem?.type || 'weight';
+  const hint = lastSetFor(exerciseKey(item), target.id, target.date);
+  item.note = prevItem?.note || '';
+  item.restSeconds = prevItem?.restSeconds ?? null;
+  const guessed = groupsForExercise(item.name);
+  let groups = normalizeGroups(payload.groups);
+  if (!groups.length) groups = normalizeGroups(prevItem?.groups);
+  if (!groups.length && !(payload.groupsManual || prevItem?.groupsManual)) {
+    groups = guessed.groups;
+  }
+  if (options.group && !groups.includes(options.group)) groups = [...groups, options.group];
+  const manualForce = !!options.group && !normalizeGroups(payload.groups).length;
+  const main = [
+    ...(Array.isArray(payload.primaries) ? payload.primaries : []),
+    payload.primary,
+    ...(Array.isArray(prevItem?.primaries) ? prevItem.primaries : []),
+    prevItem?.primary,
+    ...guessed.primaries
+  ].filter(Boolean);
+  item.groups = groups;
+  item.primaries = normalizePrimaries(main, groups, options.group || null);
+  item.primary = item.primaries[0] || null;
+  item.groupsManual = groups.length === 0 && (payload.groupsManual || prevItem?.groupsManual === true);
+  if (manualForce && options.group && !groups.includes(options.group)) item.groupsManual = true;
+  const baseSet = { ...blankSet(itemType(item)), goal: normalizeGoal(hint) };
+  if (isCardioType(item) && !baseSet.goal) {
+    baseSet.goal = normalizeGoal({ durationSec: catalogByName(item.name)?.durationSec });
+  }
+  baseSet.tag = hint ? setTag(hint) : 'normal';
+  const count = Math.max(1, Math.min(5, Math.round(Number(options.sets) || 1)));
+  for (let i = 0; i < count; i++) item.sets.push({ ...baseSet, id: uid() });
+  target.items.push(item);
+  return item;
+}
+
 function viewWorkout() {
   const w = getWorkout(ui.workoutId);
   if (!w) { ui.view = 'workouts'; return viewWorkouts(); }
@@ -2755,6 +3170,7 @@ function viewWorkout() {
     ${workoutSummaryCard(w)}
     ${groupSummary(w)}
     ${workoutMuscleVolumeCard(w)}
+    ${workoutGroupPlanCard(w)}
 
     <label class="field"><span>Дата</span><input type="date" data-field="workout-date" data-id="${w.id}" value="${w.date}"></label>
     <label class="field"><span>Заметка к тренировке</span><textarea data-field="workout-note" data-id="${w.id}" placeholder="Настроение, самочувствие, план...">${esc(w.notes)}</textarea></label>
@@ -3081,6 +3497,9 @@ function viewPlan() {
     const key = exerciseKey(it);
     if (!keys.some((k) => k.key === key)) keys.push({ key, name: it.name });
   }));
+  recentGroupExercises(28).forEach((it) => {
+    if (!keys.some((k) => k.key === it.key)) keys.push(it);
+  });
   const deload = planDeloadSuggestion();
 
   return `
@@ -3108,26 +3527,31 @@ function viewPlan() {
 
     <div class="card">
       <div class="row-between">
-        <h3 class="mb-0">Шаблоны по слотам</h3>
+        <h3 class="mb-0">Слоты плана</h3>
         <button type="button" class="btn btn-soft btn-sm" data-action="plan-preset">${ic('reset', 'sm')} Фулбоди A/B/C</button>
       </div>
-      <div class="small muted mt-8">${next ? `Следующий слот: ${esc(next.template.name)}` : 'Добавьте минимум один шаблон'}</div>
+      <div class="small muted mt-8">${next ? `Следующий слот: ${esc(next.template?.name || next.group?.name || '')}` : 'Добавьте минимум один слот'}</div>
       <div class="mt-12">
-        ${plan.slots.length ? plan.slots.map((id, i) => {
-          const tpl = getTemplate(id);
-          return `<div class="plan-slot ${next?.slot === i ? 'current' : ''}">
+        ${planSlotCount() ? Array.from({ length: planSlotCount() }, (_, i) => {
+          const tpl = getTemplate(plan.slots[i]);
+          const grp = planGroupSlot(i);
+          const isCurrent = next?.slot === i;
+          return `<div class="plan-slot ${isCurrent ? 'current' : ''}">
             <div class="grow">
-              <div class="plan-slot-label">Слот ${i + 1}${next?.slot === i ? ' · следующий' : ''}</div>
-              <div class="small ${tpl ? '' : 'muted'}">${tpl ? esc(tpl.name) : 'Пусто'}</div>
+              <div class="plan-slot-label">Слот ${i + 1}${isCurrent ? ' · следующий' : ''}</div>
+              <div class="small ${(tpl || grp) ? '' : 'muted'}">${grp ? `${esc(grp.name)} — ${esc(planTargetsText(grp.targets))}` : tpl ? esc(tpl.name) : 'Пусто'}</div>
             </div>
-            <button type="button" class="icon-btn sm" data-action="plan-slot-pick" data-slot="${i}" aria-label="Выбрать шаблон">${ic('edit', 'sm')}</button>
+            <button type="button" class="icon-btn sm" data-action="${grp ? 'plan-group-slot-edit' : 'plan-slot-pick'}" data-slot="${i}" aria-label="${grp ? 'Изменить день по группам' : 'Выбрать шаблон'}">${ic('edit', 'sm')}</button>
+            ${grp ? `<button type="button" class="icon-btn sm" data-action="plan-slot-copy" data-slot="${i}" aria-label="Копировать слот" title="Копировать">${ic('copy', 'sm')}</button>` : ''}
             <button type="button" class="icon-btn sm" data-action="plan-slot-up" data-slot="${i}" aria-label="Выше">${ic('up', 'sm')}</button>
             <button type="button" class="icon-btn sm" data-action="plan-slot-down" data-slot="${i}" aria-label="Ниже">${ic('down', 'sm')}</button>
             <button type="button" class="icon-btn sm" data-action="plan-slot-clear" data-slot="${i}" aria-label="Очистить">${ic('trash', 'sm')}</button>
           </div>`;
-        }).join('') : '<div class="small muted">Слотов пока нет. Нажмите «Фулбоди A/B/C» или выберите свои шаблоны.</div>'}
+        }).join('') : '<div class="small muted">Слотов пока нет. Нажмите «Фулбоди A/B/C», добавьте шаблон или день по группам мышц.</div>'}
       </div>
-      <button type="button" class="btn btn-soft btn-sm btn-block mt-12" data-action="plan-slot-pick" data-slot="${plan.slots.length}">${ic('plus', 'sm')} Добавить слот из шаблонов</button>
+      <button type="button" class="btn btn-soft btn-sm btn-block mt-12" data-action="plan-slot-pick" data-slot="${planSlotCount()}">${ic('plus', 'sm')} Слот из шаблона</button>
+      <button type="button" class="btn btn-primary btn-sm btn-block mt-8" data-action="plan-group-slot-add">${ic('plus', 'sm')} День по группам мышц</button>
+      <div class="small muted mt-8">В дне по группам вы задаёте мышцы и число подходов, а упражнение выбираете уже в зале — можно заменить занятый тренажёр.</div>
       <button type="button" class="btn btn-ghost btn-sm btn-block mt-8" data-action="nav" data-view="templates">Создать свой шаблон</button>
     </div>
 
@@ -3994,7 +4418,7 @@ function viewSettings() {
     </div>
 
     <button type="button" class="btn btn-danger btn-block" data-action="reset">${ic('reset')} Сбросить все данные</button>
-    <div class="small muted center mt-16">Версия 1.16 · Работает без интернета</div>`;
+    <div class="small muted center mt-16">Версия 1.18 · Работает без интернета</div>`;
 }
 
 /* ---------- Таймер отдыха ---------- */
@@ -4392,7 +4816,7 @@ function exerciseEquipment(it) {
 
 // Замена подбирается по тем же мышцам и типу, но с другим оборудованием.
 // Сначала идут упражнения библиотеки, затем неотклонённые из каталога.
-function replacementOptions(item) {
+function replacementOptions(item, group = null) {
   if (!item) return [];
   const currentKey = exerciseKey(item);
   const currentGroups = new Set(itemGroups(item));
@@ -4414,6 +4838,7 @@ function replacementOptions(item) {
   ];
   return candidates
     .filter((c) => !seen.has(c.name.toLowerCase()) && !seen.has(catalogNameKey(c.name)))
+    .filter((c) => !group || c.groups.includes(group) || c.primaries.includes(group))
     .map((c) => {
       const primaryHits = c.primaries.filter((g) => currentPrimaries.has(g)).length;
       const groupHits = c.groups.filter((g) => currentGroups.has(g)).length;
@@ -4426,6 +4851,47 @@ function replacementOptions(item) {
     .filter((c) => c.groupHits > 0 || c.primaryHits > 0)
     .sort((a, b) => b.score - a.score || a.name.localeCompare(b.name, 'ru'))
     .slice(0, 10);
+}
+
+// Замена упражнения сохраняет подходы (вес, повторы, RIR, теги, длительность),
+// заметку, отдых и суперсет-привязки; меняются только поля упражнения.
+function replaceItemFromPayload(item, payload, group = null) {
+  if (!item || !payload) return false;
+  // Если заменяем упражнение из карточки группы, сохраняем его вклад в зачёт
+  // этой группы (основная мышца — 1 подход, второстепенная — 0,5).
+  const wasPrimary = group ? itemPrimaries(item).includes(group) : false;
+  const baseGroups = normalizeGroups(payload.groups);
+  const groups = group && !baseGroups.includes(group) ? [...baseGroups, group] : baseGroups;
+  const main = [
+    ...(Array.isArray(payload.primaries) ? payload.primaries : []),
+    payload.primary
+  ].filter(Boolean);
+  let primaries = normalizePrimaries(main, groups, group || null);
+  if (group) {
+    if (wasPrimary && !primaries.includes(group)) primaries = [...primaries, group];
+    else if (!wasPrimary && primaries.includes(group) && primaries.length > 1) {
+      primaries = primaries.filter((g) => g !== group);
+    }
+  }
+  const type = payload.type || itemType(item);
+  item.name = payload.name;
+  item.exerciseId = payload.id || null;
+  item.type = type;
+  item.equipment = payload.equipment || guessEquipment(payload.name, type);
+  item.groups = groups;
+  item.primaries = primaries;
+  item.primary = primaries[0] || null;
+  if (payload.groupsManual === true || baseGroups.length === 0) item.groupsManual = payload.groupsManual === true;
+  if (type === 'cardio') {
+    item.sets.forEach((s) => {
+      s.durationSec = s.durationSec ?? '';
+      s.speedKmh = s.speedKmh ?? null;
+      s.inclinePct = s.inclinePct ?? null;
+      s.profile = s.profile || 'steady';
+    });
+  }
+  recordExerciseUse(exerciseKey(item));
+  return true;
 }
 
 function monthKey(date) { return String(date || '').slice(0, 7); }
@@ -4666,13 +5132,19 @@ function tickTimer() {
 
 /* ---------- Выбор упражнения ---------- */
 
+function pickerExerciseGroups(e) {
+  const own = normalizeGroups(e.groups);
+  if (own.length || e.groupsManual === true) return own;
+  return groupsForExercise(e.name).groups;
+}
+
 function updatePickerList(query) {
   const list = $('#pick-list');
   if (!list) return;
   const q = query.trim().toLowerCase();
   const items = data.exercises
     .filter((e) => e.name.toLowerCase().includes(q) &&
-      matchesGroupFilter(normalizeGroups(e.groups), ui.pickerGroupFilter))
+      matchesGroupFilter(pickerExerciseGroups(e), ui.pickerGroupFilter))
     .sort((a, b) => a.name.localeCompare(b.name, 'ru'));
   list.innerHTML = items.length
     ? items.map((e) => `
@@ -4683,20 +5155,22 @@ function updatePickerList(query) {
     : `<div class="small muted center" style="padding:14px">Ничего не найдено</div>`;
 }
 
-function openExercisePicker(onPick) {
-  ui.pickerGroupFilter = 'all';
+function openExercisePicker(onPick, options = {}) {
+  const fixedGroup = options.group && GROUP_LABELS[options.group] ? options.group : null;
+  ui.pickerGroupFilter = fixedGroup || 'all';
   openModal({
-    title: 'Добавить упражнение',
+    title: options.title || (fixedGroup ? `Упражнение на: ${groupLabel(fixedGroup)}` : 'Добавить упражнение'),
     body: `
       <input type="text" id="pick-name" placeholder="Новое упражнение (если нет в списке)" data-focus-key="pick-name">
       <label class="check mt-8"><input type="checkbox" id="pick-save" checked> Сохранить новое название в мои упражнения</label>
       <details class="mt-12">
         <summary class="small">Группа мышц для нового упражнения</summary>
         <div class="small muted mt-8 mb-8">Если программа не знает упражнение, отметьте группы сами — иначе останется «Без группы».</div>
-        ${groupEditorHtml()}
+        ${groupEditorHtml(fixedGroup ? [fixedGroup] : [])}
       </details>
-      <div class="small muted mt-16 mb-8">Или выберите из сохранённых:</div>
-      ${groupFilterChips(ui.pickerGroupFilter, 'picker-group-filter')}
+      ${fixedGroup ? `<div class="small muted mt-16 mb-8">Показаны упражнения на группу «${esc(groupLabel(fixedGroup))}». Можно выбрать другое оборудование или добавить своё.</div>` : `
+        <div class="small muted mt-16 mb-8">Или выберите из сохранённых:</div>
+        ${groupFilterChips(ui.pickerGroupFilter, 'picker-group-filter')}`}
       <input type="search" id="pick-search" class="mt-8" placeholder="Поиск по названиям" data-focus-key="pick-search">
       <div id="pick-list" class="picker-list"></div>`,
     confirmText: 'Добавить',
@@ -4711,11 +5185,18 @@ function openExercisePicker(onPick) {
       let id = existing ? existing.id : null;
       const chosenFields = existing ? groupFieldsFor(existing)
         : (exact && !chosen.groups.length && !chosen.groupsManual ? catalogFields(exact) : chosen);
-      let groups = chosenFields.groups;
+      let groups = [...chosenFields.groups];
+      let primaries = [...chosenFields.primaries];
+      if (fixedGroup && !groups.includes(fixedGroup)) groups.push(fixedGroup);
+      if (fixedGroup && !primaries.length) primaries = [fixedGroup];
+      const finalFields = {
+        ...chosenFields, groups, primaries, primary: primaries[0] || null,
+        groupsManual: chosenFields.groupsManual || (fixedGroup && !chosenFields.groups.length)
+      };
       if (!id && saveNew) {
         const ex = {
           id: uid(), name, createdAt: dateStr(), type: exact?.type || 'weight',
-          ...chosenFields,
+          ...finalFields,
           groupsManual: chosen.groupsManual || (!groups.length && !exact)
         };
         data.exercises.push(ex);
@@ -4724,23 +5205,28 @@ function openExercisePicker(onPick) {
       }
       onPick({
         id, name,
-        ...chosenFields,
+        ...finalFields,
         equipment: id ? exerciseEquipment(getExercise(id)) : guessEquipment(name, exact?.type || 'weight'),
         type: existing ? itemType(existing) : (exact?.type || 'weight'),
-        groupsManual: existing ? existing.groupsManual === true
-          : (chosen.groupsManual || (!groups.length && !exact))
+        groupsManual: finalFields.groupsManual
       });
       return true;
     },
     onPick: (exerciseId) => {
       const ex = getExercise(exerciseId);
       if (!ex) return false;
+      const fields = groupFieldsFor(ex);
+      if (fixedGroup && !fields.groups.includes(fixedGroup)) {
+        fields.groups = [...fields.groups, fixedGroup];
+        fields.primaries = fields.primaries.length ? fields.primaries : [fixedGroup];
+        fields.primary = fields.primaries[0] || null;
+      }
       onPick({
         id: ex.id,
         name: ex.name,
         type: itemType(ex),
         equipment: exerciseEquipment(ex),
-        ...groupFieldsFor(ex)
+        ...fields
       });
       return true;
     }
@@ -4771,10 +5257,24 @@ function csvEscape(value) {
   return /[;"\r\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
 }
 
+function csvPlanFields(w) {
+  const targets = normalizeGroupTargets(w?.planGroupTargets);
+  const keys = MUSCLE_GROUPS.map((g) => g.id).filter((id) => targets[id]);
+  if (!keys.length) return ['', '', ''];
+  const { done } = workoutGroupProgress(w);
+  const fmt = (n) => String(Math.round((Number(n) || 0) * 100) / 100);
+  return [
+    w.planGroupName || '',
+    keys.map((id) => `${id}=${targets[id]}`).join('|'),
+    keys.map((id) => `${id}=${fmt(done[id])}`).join('|')
+  ];
+}
+
 function buildCsv() {
   const rows = [CSV_COLUMNS.join(';')];
   data.workouts.forEach((w) => {
     let emitted = false;
+    const planFields = csvPlanFields(w);
     w.items.forEach((it) => {
       const sets = it.sets && it.sets.length ? it.sets : [null];
       sets.forEach((s) => {
@@ -4802,7 +5302,8 @@ function buildCsv() {
           s ? (s.distanceKm ?? '') : '',
           s ? (s.paceSecPerKm ?? '') : '',
           s ? (s.profile ?? '') : '',
-          exerciseEquipment(it)
+          exerciseEquipment(it),
+          ...planFields
         ].map(csvEscape).join(';'));
         emitted = true;
       });
@@ -4810,7 +5311,8 @@ function buildCsv() {
     if (!emitted) {
       rows.push([
         w.date, '', '', 'weight', '', '', '', '', '', '', '', '', '', w.notes || '',
-        w.durationSec ?? '', w.startedAt || '', w.finishedAt || '', '', '', '', '', '', '', 'any'
+        w.durationSec ?? '', w.startedAt || '', w.finishedAt || '', '', '', '', '', '', '', 'any',
+        ...planFields
       ].map(csvEscape).join(';'));
     }
   });
@@ -5409,6 +5911,79 @@ function handleAction(action, el) {
       break;
     }
 
+    case 'start-group-workout':
+      openGroupDayEditor(0, { standalone: true });
+      break;
+
+    case 'pick-group-exercise': {
+      const group = el.dataset.group;
+      if (!GROUP_LABELS[group] || !w) break;
+      const progress = workoutGroupProgress(w);
+      const remaining = Math.max(0, (progress.targets[group] || 3) - (progress.done[group] || 0));
+      const sets = Math.max(1, Math.min(5, Math.ceil(remaining || 1)));
+      openExercisePicker((payload) => {
+        const target = getWorkout(ui.workoutId);
+        if (!target) return;
+        addWorkoutItem(target, payload, { group, sets });
+        saveData();
+        render();
+      }, { group, title: `Упражнение на: ${groupLabel(group)}` });
+      break;
+    }
+
+    case 'group-target-inc':
+    case 'group-target-dec': {
+      if (!w) break;
+      const group = el.dataset.group;
+      const targets = normalizeGroupTargets(w.planGroupTargets);
+      if (!GROUP_LABELS[group] || !targets[group]) break;
+      const delta = action === 'group-target-inc' ? 1 : -1;
+      targets[group] = Math.max(1, Math.min(20, targets[group] + delta));
+      // Меняем только снимок тренировки, исходный план дня не трогаем.
+      w.planGroupTargets = targets;
+      saveData();
+      render();
+      break;
+    }
+
+    case 'group-target-remove': {
+      if (!w) break;
+      const group = el.dataset.group;
+      const targets = normalizeGroupTargets(w.planGroupTargets);
+      if (!targets[group]) break;
+      delete targets[group];
+      w.planGroupTargets = targets;
+      saveData();
+      render();
+      break;
+    }
+
+    case 'group-target-add': {
+      if (!w) break;
+      const existing = normalizeGroupTargets(w.planGroupTargets);
+      openModal({
+        title: 'Добавить группу',
+        body: `<div class="small muted mb-8">Отметьте мышцы, которые ещё нужно проработать в этой тренировке. По умолчанию — 3 подхода.</div>
+          ${dayGroupChipsHtml([])}
+          <div class="small muted mt-8" id="day-group-hint">Выберите хотя бы одну группу</div>`,
+        confirmText: 'Добавить',
+        onConfirm: (root) => {
+          const target = getWorkout(ui.workoutId);
+          if (!target) return true;
+          const chosen = readDayGroupChips(root).filter((g) => !existing[g]);
+          if (!chosen.length) { toast('Выберите хотя бы одну новую группу мышц', 'error'); return false; }
+          const targets = { ...existing };
+          chosen.forEach((g) => { targets[g] = 3; });
+          target.planGroupTargets = normalizeGroupTargets(targets);
+          saveData();
+          render();
+          return true;
+        }
+      });
+      updateDayGroupHint();
+      break;
+    }
+
     case 'add-exercise':
       if (!w) break;
       openExercisePicker((payload) => {
@@ -5676,22 +6251,57 @@ function handleAction(action, el) {
       if (!w) break;
       const item = getItem(w, id);
       if (!item) break;
-      const options = replacementOptions(item);
+      const group = el.dataset.group && GROUP_LABELS[el.dataset.group] ? el.dataset.group : null;
+      let options = replacementOptions(item, group);
       if (!options.length) {
-        toast('Похожих упражнений не найдено — добавьте своё в библиотеку', 'error');
+        // Подходящей замены нет — открываем полный пикер по группе, где можно выбрать
+        // любое упражнение или создать новое. Подходы и заметка сохранятся.
+        openExercisePicker((payload) => {
+          const target = getWorkout(ui.workoutId);
+          if (!target) return;
+          const live = getItem(target, id);
+          if (!live) return;
+          replaceItemFromPayload(live, payload, group);
+          saveData();
+          render();
+          toast(`Заменено на: ${live.name}`, 'success');
+        }, {
+          group: group || undefined,
+          title: group ? `Замена на группу: ${groupLabel(group)}` : 'Заменить упражнение'
+        });
         break;
       }
       openModal({
         title: `Замена: ${item.name}`,
         body: `<p class="small muted mb-12">Подобраны упражнения с похожими мышцами и типом. Занятый тренажёр можно заменить на другое оборудование — данные подходов сохранятся.</p>
           <div class="picker-list">${options.map((o) => `
-            <button type="button" class="btn btn-soft btn-block" style="justify-content:flex-start;text-align:left" data-action="replacement-pick" data-item="${item.id}" ${o.id ? `data-id="${o.id}"` : `data-name="${esc(o.name)}"`}>
+            <button type="button" class="btn btn-soft btn-block" style="justify-content:flex-start;text-align:left" data-action="replacement-pick" data-item="${item.id}" ${group ? `data-group="${group}"` : ''} ${o.id ? `data-id="${o.id}"` : `data-name="${esc(o.name)}"`}>
               ${ic('dumbbell', 'sm')} ${esc(o.name)}
               <span class="small muted">${esc(equipmentLabel(o.equipment))} · ${esc(EXERCISE_TYPES.find((t) => t.id === o.type)?.label || '')}</span>
-            </button>`).join('')}</div>`,
+            </button>`).join('')}</div>
+          ${group ? `<button type="button" class="btn btn-ghost btn-block mt-8" data-action="replacement-picker" data-item="${item.id}" data-group="${group}">Выбрать другое упражнение на группу</button>` : ''}`,
         hideCancel: true,
         confirmText: 'Отмена',
         onConfirm: () => true
+      });
+      break;
+    }
+
+    case 'replacement-picker': {
+      const itemId = el.dataset.item;
+      const group = el.dataset.group && GROUP_LABELS[el.dataset.group] ? el.dataset.group : null;
+      openExercisePicker((payload) => {
+        const target = getWorkout(ui.workoutId);
+        if (!target) return;
+        const item = getItem(target, itemId);
+        if (!item) return;
+        replaceItemFromPayload(item, payload, group);
+        saveData();
+        render();
+        toast(`Заменено на: ${item.name}`, 'success');
+      }, {
+        group: group || undefined,
+        title: group ? `Замена на группу: ${groupLabel(group)}` : 'Заменить упражнение'
       });
       break;
     }
@@ -5716,27 +6326,21 @@ function handleAction(action, el) {
           data.exercises.push(ex);
         }
       }
-      const name = ex?.name || catalog.name;
-      const type = ex ? itemType(ex) : itemType(catalog);
-      const fields = ex ? groupFieldsFor(ex) : catalogFields(catalog);
-      item.name = name;
-      item.exerciseId = ex?.id || null;
-      item.type = type;
-      item.equipment = ex ? exerciseEquipment(ex) : guessEquipment(name, type);
-      Object.assign(item, fields);
-      if (type === 'cardio') {
-        item.sets.forEach((s) => {
-          s.durationSec = s.durationSec ?? '';
-          s.speedKmh = s.speedKmh ?? null;
-          s.inclinePct = s.inclinePct ?? null;
-          s.profile = s.profile || 'steady';
-        });
-      }
-      recordExerciseUse(exerciseKey(item));
+      const group = el.dataset.group && GROUP_LABELS[el.dataset.group] ? el.dataset.group : null;
+      const payload = ex
+        ? {
+          id: ex.id, name: ex.name, type: itemType(ex), equipment: exerciseEquipment(ex),
+          ...groupFieldsFor(ex)
+        }
+        : {
+          id: null, name: catalog.name, type: itemType(catalog),
+          equipment: guessEquipment(catalog.name, itemType(catalog)), ...catalogFields(catalog)
+        };
+      replaceItemFromPayload(item, payload, group);
       closeModal();
       saveData();
       render();
-      toast(`Заменено на: ${name}`, 'success');
+      toast(`Заменено на: ${item.name}`, 'success');
       break;
     }
 
@@ -6257,15 +6861,17 @@ function handleAction(action, el) {
     case 'plan-start': {
       const next = planNext();
       if (!next) { toast('Сначала настройте план', 'error'); ui.view = 'plan'; render(); break; }
-      const nw = workoutFromTemplate(next.template, {
-        planTemplateId: next.template.id, planSlot: next.slot
-      });
+      const nw = next.kind === 'groups'
+        ? workoutFromGroupDay(next.group, { planSlot: next.slot })
+        : workoutFromTemplate(next.template, {
+          planTemplateId: next.template.id, planSlot: next.slot
+        });
       data.workouts.push(nw);
       saveData();
       ui.workoutId = nw.id;
       ui.view = 'workout';
       render();
-      toast(`Начата тренировка: ${next.template.name}`, 'success');
+      toast(`Начата тренировка: ${next.group?.name || next.template?.name || ''}`, 'success');
       break;
     }
 
@@ -6295,12 +6901,21 @@ function handleAction(action, el) {
     case 'plan-preset': {
       const ids = ensureFullbodyPreset();
       data.plan.slots = ids;
+      data.plan.groupSlots = {};
       if (!data.plan.days.length) data.plan.days = [1, 3, 5];
       saveData();
       render();
       toast('План «Фулбоди A/B/C» установлен', 'success');
       break;
     }
+
+    case 'plan-group-slot-add':
+      openGroupDayEditor(planSlotCount());
+      break;
+
+    case 'plan-group-slot-edit':
+      openGroupDayEditor(Number(el.dataset.slot) || 0);
+      break;
 
     case 'plan-slot-pick': {
       const slot = Number(el.dataset.slot) || 0;
@@ -6326,6 +6941,7 @@ function handleAction(action, el) {
       if (!tpl) break;
       while (data.plan.slots.length <= slot) data.plan.slots.push('');
       data.plan.slots[slot] = tpl.id;
+      if (data.plan.groupSlots) delete data.plan.groupSlots[slot];
       closeModal();
       saveData();
       render();
@@ -6337,8 +6953,14 @@ function handleAction(action, el) {
     case 'plan-slot-down': {
       const slot = Number(el.dataset.slot) || 0;
       const target = action === 'plan-slot-up' ? slot - 1 : slot + 1;
-      if (target < 0 || target >= data.plan.slots.length) break;
-      [data.plan.slots[slot], data.plan.slots[target]] = [data.plan.slots[target], data.plan.slots[slot]];
+      if (target < 0 || target >= planSlotCount()) break;
+      while (data.plan.slots.length <= Math.max(slot, target)) data.plan.slots.push('');
+      const gs = data.plan.groupSlots || (data.plan.groupSlots = {});
+      const a = data.plan.slots[slot], b = data.plan.slots[target];
+      data.plan.slots[slot] = b; data.plan.slots[target] = a;
+      const ga = gs[slot], gb = gs[target];
+      if (gb) gs[slot] = gb; else delete gs[slot];
+      if (ga) gs[target] = ga; else delete gs[target];
       saveData();
       render();
       break;
@@ -6346,10 +6968,45 @@ function handleAction(action, el) {
 
     case 'plan-slot-clear': {
       const slot = Number(el.dataset.slot) || 0;
-      if (slot >= data.plan.slots.length) break;
+      if (slot >= planSlotCount()) break;
       data.plan.slots.splice(slot, 1);
+      const gs = data.plan.groupSlots || {};
+      const next = {};
+      Object.keys(gs).forEach((key) => {
+        const index = Number(key);
+        if (index < slot) next[index] = gs[key];
+        else if (index > slot) next[index - 1] = gs[key];
+      });
+      data.plan.groupSlots = next;
       saveData();
       render();
+      break;
+    }
+
+    case 'plan-slot-copy': {
+      const slot = Number(el.dataset.slot);
+      const grp = planGroupSlot(slot);
+      if (!grp) break;
+      const next = slot + 1;
+      while (data.plan.slots.length <= next) data.plan.slots.push('');
+      // Вставляем пустой маркер слота, сдвигая последующие слоты и их индексы.
+      data.plan.slots.splice(next, 0, '');
+      const gs = data.plan.groupSlots || (data.plan.groupSlots = {});
+      const shifted = {};
+      Object.keys(gs).forEach((key) => {
+        const index = Number(key);
+        if (!Number.isInteger(index)) return;
+        shifted[index >= next ? index + 1 : index] = gs[key];
+      });
+      shifted[next] = {
+        id: uid(),
+        name: `${grp.name} (копия)`.slice(0, 80),
+        targets: { ...grp.targets }
+      };
+      data.plan.groupSlots = shifted;
+      saveData();
+      render();
+      toast(`Слот ${next + 1}: ${shifted[next].name}`, 'success');
       break;
     }
 
@@ -6963,6 +7620,25 @@ document.addEventListener('click', (e) => {
       if (result !== false) closeModal();
       return;
     }
+    if (a === 'day-group-toggle') {
+      el.classList.toggle('active');
+      updateDayGroupHint(el.closest('.modal'));
+      return;
+    }
+    if (a === 'day-preset') {
+      const preset = groupDayPresetById(el.dataset.preset);
+      if (!preset) return;
+      const root = el.closest('.modal') || document;
+      const nameInput = $('#day-name', root);
+      if (nameInput) nameInput.value = preset.name;
+      const targets = normalizeGroupTargets(preset.targets);
+      $$('#day-group-chips .muscle-filter', root).forEach((btn) => {
+        btn.classList.toggle('active', !!targets[btn.dataset.group]);
+      });
+      if (root.dataset) root.dataset.preset = preset.id;
+      updateDayGroupHint(root);
+      return;
+    }
     if (a === 'group-toggle') {
       const box = $('#group-editor-chips');
       if (box) box.dataset.touched = 'true';
@@ -6999,7 +7675,7 @@ document.addEventListener('click', (e) => {
     // выбора (оборудование, замена упражнения и т.п.) выглядят, но не работают.
     const modalActions = new Set([
       'use-template', 'plan-set-slot', 'rest-rir',
-      'set-equipment', 'replacement-pick', 'item-extra', 'exercise-extra'
+      'set-equipment', 'replacement-pick', 'replacement-picker', 'item-extra', 'exercise-extra'
     ]);
     if (modalActions.has(a)) {
       handleAction(a, el);
@@ -7264,6 +7940,7 @@ function applyField(t, announcePR = false) {
 
     if (field === 'weight' || field === 'reps' || field === 'duration' || field === 'duration-min') {
       refreshWorkoutMuscleVolume(workout);
+      refreshWorkoutGroupCard(workout);
     }
 
     if (announcePR && field === 'weight' && value !== null && value > 0 && !isWarmup(set)) {

@@ -633,3 +633,19 @@ button.heat-cell { min-height: 0; padding: 0; border: 0; flex: none; }
   #app { padding-left: 20px; padding-right: 20px; }
   body.timer-active #app { padding-top: calc(18px + 58px + var(--safe-top)); }
 }
+
+/* День по группам мышц: цели и редактор подходов */
+.plan-group-card { border-color: var(--primary); }
+.plan-group-row { padding: 12px 0; }
+.day-target-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 8px 0;
+  border-bottom: 1px solid var(--border);
+}
+.day-target-row:last-child { border-bottom: 0; }
+.day-target-row input {
+  width: 84px;
+  text-align: center;
+}
