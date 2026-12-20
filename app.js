@@ -4418,7 +4418,7 @@ function viewSettings() {
     </div>
 
     <button type="button" class="btn btn-danger btn-block" data-action="reset">${ic('reset')} Сбросить все данные</button>
-    <div class="small muted center mt-16">Версия 1.22 · Работает без интернета</div>`;
+    <div class="small muted center mt-16">Версия 1.23 · Работает без интернета</div>`;
 }
 
 /* ---------- Таймер отдыха ---------- */
@@ -8195,7 +8195,16 @@ function startApp() {
 
 }
 
+function setupLaunchSplash() {
+  const splash = $('#launch-splash');
+  if (!splash) return;
+  splash.addEventListener('animationend', (event) => {
+    if (event.target === splash && event.animationName === 'launchSplashOut') splash.remove();
+  });
+}
+
 function initCommon() {
+  setupLaunchSplash();
   document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && modalState) closeModal(); });
 
   if (window.matchMedia) {

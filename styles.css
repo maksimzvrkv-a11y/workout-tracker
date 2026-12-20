@@ -649,3 +649,69 @@ button.heat-cell { min-height: 0; padding: 0; border: 0; flex: none; }
   width: 84px;
   text-align: center;
 }
+
+/* Анимация запуска: тёмно-синий экран в тон иконке, гантель появляется и растворяется */
+.launch-splash {
+  position: fixed; inset: 0; z-index: 200; overflow: hidden;
+  display: flex; flex-direction: column; align-items: center; justify-content: center;
+  background: radial-gradient(circle at 24% 16%, rgba(147, 197, 253, .32), transparent 46%),
+    linear-gradient(150deg, #1E3A8A 0%, #172554 55%, #0B1226 100%);
+  color: #F8FAFC; pointer-events: none;
+  animation: launchSplashOut .38s ease .86s forwards;
+}
+.launch-splash-glow {
+  position: absolute; width: 300px; height: 300px; border-radius: 50%;
+  background: radial-gradient(circle, rgba(147, 197, 253, .35), rgba(147, 197, 253, 0) 68%);
+  animation: launchGlow .9s ease-out both;
+}
+.launch-splash-logo {
+  position: relative; width: 132px; height: 132px; border-radius: 28px;
+  box-shadow: 0 22px 60px rgba(0, 0, 0, .38), 0 0 0 1px rgba(255, 255, 255, .08);
+  animation: launchLogo .72s cubic-bezier(.2, .8, .2, 1) both;
+}
+.launch-splash-title {
+  position: relative; margin-top: 20px; font-size: 21px; font-weight: 800;
+  letter-spacing: .2px; text-shadow: 0 2px 16px rgba(0, 0, 0, .25);
+  animation: launchRise .45s ease .2s both;
+}
+.launch-splash-sub {
+  position: relative; margin-top: 6px; font-size: 13px; color: rgba(219, 234, 254, .78);
+  animation: launchRise .45s ease .28s both;
+}
+.launch-splash-bar {
+  position: relative; width: 132px; height: 4px; margin-top: 22px;
+  border-radius: 999px; background: rgba(255, 255, 255, .16); overflow: hidden;
+  animation: launchRise .35s ease .15s both;
+}
+.launch-splash-bar span {
+  display: block; height: 100%; width: 100%; transform-origin: left center;
+  background: linear-gradient(90deg, #93C5FD, #FFFFFF);
+  animation: launchBar .78s cubic-bezier(.3, .7, .2, 1) .06s both;
+}
+@keyframes launchLogo {
+  0% { opacity: 0; transform: translateY(14px) scale(.72) rotate(-8deg); }
+  62% { opacity: 1; transform: translateY(-2px) scale(1.04) rotate(1deg); }
+  100% { opacity: 1; transform: translateY(0) scale(1) rotate(0deg); }
+}
+@keyframes launchGlow {
+  0% { opacity: 0; transform: scale(.7); }
+  55% { opacity: .9; transform: scale(1.05); }
+  100% { opacity: .55; transform: scale(1.18); }
+}
+@keyframes launchRise {
+  from { opacity: 0; transform: translateY(9px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+@keyframes launchBar {
+  from { transform: scaleX(0); }
+  to { transform: scaleX(1); }
+}
+@keyframes launchSplashOut {
+  to { opacity: 0; visibility: hidden; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .launch-splash { animation: launchSplashOut .16s linear .05s forwards; }
+  .launch-splash-glow, .launch-splash-logo, .launch-splash-title,
+  .launch-splash-sub, .launch-splash-bar, .launch-splash-bar span { animation: none; }
+  .launch-splash-bar span { transform: none; }
+}
