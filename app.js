@@ -2651,7 +2651,7 @@ function todayPlanCard() {
     return `<div class="card plan-today">
       <div class="card-title">План тренировок</div>
       <div class="card-sub mt-8">Настройте сплит и приложение будет подсказывать, что тренировать сегодня.</div>
-      <button type="button" class="btn btn-primary btn-sm mt-12" data-action="nav" data-view="plan">${ic('calendar', 'sm')} Настроить план</button>
+      <button type="button" class="btn btn-soft btn-sm mt-12" data-action="nav" data-view="plan">${ic('calendar', 'sm')} Настроить план</button>
     </div>`;
   }
   const weekdays = data.plan.mode === 'weekdays';
@@ -4431,7 +4431,7 @@ function viewSettings() {
     </div>
 
     <button type="button" class="btn btn-danger btn-block" data-action="reset">${ic('reset')} Сбросить все данные</button>
-    <div class="small muted center mt-16">Версия 1.28 · Работает без интернета</div>`;
+    <div class="small muted center mt-16">Версия 1.29 · Работает без интернета</div>`;
 }
 
 /* ---------- Таймер отдыха ---------- */
@@ -8236,7 +8236,12 @@ function setupLaunchSplash() {
   // и не раньше, чем он пробудет на экране хотя бы LAUNCH_SPLASH_MIN_MS.
   const wait = Math.max(0, LAUNCH_SPLASH_MIN_MS - launchSplashVisibleFor());
   setTimeout(() => {
-    if (splash.isConnected) splash.classList.add('launch-done');
+    if (splash.isConnected) {
+      splash.classList.add('launch-done');
+      // Переключаем значки системных баров заранее, на старте затухания сплэша,
+      // чтобы к моменту появления светлого экрана они уже были контрастными.
+      syncNativeSystemBars(resolvedThemeId());
+    }
   }, wait);
 }
 

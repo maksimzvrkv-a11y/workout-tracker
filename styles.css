@@ -47,7 +47,7 @@
   --surface-2: #efe3d2;
   --surface-3: #e4d4bd;
   --text: #3b2f25;
-  --muted: #846f5c;
+  --muted: #7a6653;
   --border: #ddcdb8;
   --primary: #a14f2e;
   --primary-soft: #f5e2d5;
@@ -127,7 +127,7 @@
   --surface-2: #efe6d7;
   --surface-3: #e4d8c5;
   --text: #3a3128;
-  --muted: #7d7061;
+  --muted: #786b5c;
   --border: #ded2bf;
   --primary: #7c5f3d;
   --primary-soft: #ede2d2;
@@ -251,7 +251,7 @@ input[type="text"], input[type="number"], input[type="date"], input[type="search
 }
 textarea { min-height: 78px; resize: vertical; }
 input:focus, textarea:focus, select:focus { border-color: var(--primary); box-shadow: 0 0 0 3px var(--primary-soft); }
-input::placeholder, textarea::placeholder { color: var(--muted); opacity: .8; }
+input::placeholder, textarea::placeholder { color: var(--muted); opacity: 1; }
 label.field { display: block; font-size: 14px; font-weight: 600; margin-bottom: 14px; }
 label.field > span { display: block; margin-bottom: 6px; }
 .error-text { color: var(--danger); min-height: 18px; }
@@ -341,9 +341,10 @@ label.field > span { display: block; margin-bottom: 6px; }
 }
 .bottom-nav button {
   border: 0; background: transparent; flex-direction: column; gap: 3px;
-  min-height: 52px; padding: 4px 1px; font-size: 10px; color: var(--muted); border-radius: 10px;
+  min-height: 52px; padding: 4px 0; font-size: clamp(8px, 2.5vw, 11px);
+  letter-spacing: -.1px; white-space: nowrap; color: var(--muted); border-radius: 12px;
 }
-.bottom-nav button.active { color: var(--primary); font-weight: 700; }
+.bottom-nav button.active { color: var(--primary); font-weight: 700; background: var(--primary-soft); }
 .bottom-nav button .icon { width: 22px; height: 22px; }
 
 /* Timer banner */
@@ -383,7 +384,7 @@ label.field > span { display: block; margin-bottom: 6px; }
 .summary-grid span { font-size: 12px; color: var(--muted); }
 .summary-grid b { font-size: 18px; font-variant-numeric: tabular-nums; }
 .summary-grid small { font-size: 11px; color: var(--primary); }
-.fatigue-hint { background: color-mix(in srgb, var(--warn) 14%, transparent); border-radius: 10px; padding: 10px; font-size: 13px; }
+.fatigue-hint { background: var(--surface-2); background: color-mix(in srgb, var(--warning) 14%, transparent); border-radius: 10px; padding: 10px; font-size: 13px; }
 .photo-compare { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
 .photo-compare .picture { width: 100%; aspect-ratio: 3 / 4; object-fit: cover; border-radius: 10px; background: var(--surface-2); }
 .photo-compare-empty { display: flex; align-items: center; justify-content: center; min-height: 120px; color: var(--muted); }
@@ -512,9 +513,14 @@ select.inline-input.set-tag { min-width: 104px; }
 /* Ячейка календаря — кнопка: убираем стили кнопки, вид остаётся прежним. */
 button.heat-cell { min-height: 0; padding: 0; border: 0; flex: none; }
 .heat-legend .heat-cell { display: inline-block; }
-.heat-cell.l1 { background: color-mix(in srgb, var(--primary) 30%, var(--surface-3)); }
-.heat-cell.l2 { background: color-mix(in srgb, var(--primary) 55%, var(--surface-3)); }
-.heat-cell.l3 { background: color-mix(in srgb, var(--primary) 78%, var(--surface-3)); }
+.heat-cell.l1 { background: var(--primary); opacity: .32; }
+.heat-cell.l2 { background: var(--primary); opacity: .58; }
+.heat-cell.l3 { background: var(--primary); opacity: .8; }
+@supports (background: color-mix(in srgb, red 50%, blue)) {
+  .heat-cell.l1 { opacity: 1; background: color-mix(in srgb, var(--primary) 30%, var(--surface-3)); }
+  .heat-cell.l2 { opacity: 1; background: color-mix(in srgb, var(--primary) 55%, var(--surface-3)); }
+  .heat-cell.l3 { opacity: 1; background: color-mix(in srgb, var(--primary) 78%, var(--surface-3)); }
+}
 .heat-cell.l4 { background: var(--primary); }
 .heat-cell.future { opacity: .25; }
 .heat-legend { display: flex; align-items: center; gap: 4px; font-size: 12px; color: var(--muted); margin-top: 10px; }
@@ -561,7 +567,6 @@ button.heat-cell { min-height: 0; padding: 0; border: 0; flex: none; }
 @keyframes fadeIn { from { opacity: 0; transform: translateY(6px); } to { opacity: 1; transform: none; } }
 
 /* План и прогрессия */
-.bottom-nav button { font-size: 10px; }
 .plan-today { border-left: 4px solid var(--primary); }
 .day-toggles { display: flex; flex-wrap: wrap; gap: 6px; }
 .day-toggles button { min-height: 36px; padding: 5px 11px; border-radius: 20px; background: var(--surface-2); border-color: transparent; color: var(--muted); }
@@ -653,7 +658,10 @@ button.heat-cell { min-height: 0; padding: 0; border: 0; flex: none; }
 /* Анимация запуска: тёмно-синий экран в тон иконке, гантель появляется и растворяется */
 .launch-splash {
   position: fixed; inset: 0; z-index: 200; overflow: hidden;
-  display: flex; flex-direction: column; align-items: center; justify-content: center;
+  display: flex; flex-direction: column; align-items: center; justify-content: flex-start;
+  /* Логотип точно в центре экрана — там же, где на системном splash и фоне окна. */
+  padding-top: calc(50vh - 66px);
+  padding-top: calc(50dvh - 66px);
   background: radial-gradient(circle at 24% 16%, rgba(147, 197, 253, .32), transparent 46%),
     linear-gradient(150deg, #1E3A8A 0%, #172554 55%, #0B1226 100%);
   color: #F8FAFC; pointer-events: none;
