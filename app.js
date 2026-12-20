@@ -4418,7 +4418,7 @@ function viewSettings() {
     </div>
 
     <button type="button" class="btn btn-danger btn-block" data-action="reset">${ic('reset')} Сбросить все данные</button>
-    <div class="small muted center mt-16">Версия 1.20 · Работает без интернета</div>`;
+    <div class="small muted center mt-16">Версия 1.21 · Работает без интернета</div>`;
 }
 
 /* ---------- Таймер отдыха ---------- */
