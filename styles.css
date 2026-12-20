@@ -727,3 +727,17 @@ button.heat-cell { min-height: 0; padding: 0; border: 0; flex: none; }
   .launch-splash-bar span { animation: none; opacity: 1; transform: none; }
   .launch-splash.launch-done { animation: launchSplashOut .16s linear forwards; }
 }
+
+/* Онбординг первого запуска */
+.onboarding { padding-top: calc(12px + var(--safe-top)); }
+.onboarding-top { margin-bottom: 18px; }
+.onboarding-dots { display: flex; gap: 6px; align-items: center; }
+.onboarding-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--surface-3); }
+.onboarding-dot.active { width: 24px; border-radius: 999px; background: var(--primary); }
+.onboarding-actions { margin-top: 20px; gap: 10px; }
+.onboarding-example {
+  display: grid; grid-template-columns: 28px 1fr 1fr 1fr;
+  gap: 6px; align-items: center; padding: 10px 0;
+  border-bottom: 1px solid var(--border);
+}
+.onboarding-example:last-of-type { border-bottom: 0; }

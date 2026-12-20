@@ -532,7 +532,9 @@ function defaults() {
       comparisonMode: 'last',
       // Свой вес нужен для относительной силы в подтягиваниях/отжиманиях.
       bodyWeightKg: null,
-      autoBackup: true, lastBackupAt: null
+      autoBackup: true, lastBackupAt: null,
+      // Онбординг показываем только новым пользователям; старые данные без поля считаются пройденными.
+      onboardingDone: false, fitnessGoal: null
     },
     // План живёт внутри data: попадает в JSON и в шифрованный контейнер.
     plan: {
@@ -575,6 +577,11 @@ function normalizeData(raw) {
   d.settings.reminderEnabled = d.settings.reminderEnabled === true;
   d.settings.autoBackup = d.settings.autoBackup === true;
   d.settings.rirTipSeen = d.settings.rirTipSeen === true;
+  // Старые данные и бэкапы без поля онбординга считаем уже пройденными.
+  d.settings.onboardingDone = raw && raw.settings && typeof raw.settings.onboardingDone === 'boolean'
+    ? raw.settings.onboardingDone === true : true;
+  d.settings.fitnessGoal = ['strength', 'tone', 'health'].includes(d.settings.fitnessGoal)
+    ? d.settings.fitnessGoal : null;
   d.settings.comparisonMode = d.settings.comparisonMode === 'same_weekday' ? 'same_weekday' : 'last';
   const bodyWeight = num(d.settings.bodyWeightKg);
   d.settings.bodyWeightKg = bodyWeight !== null && bodyWeight > 0
@@ -823,10 +830,10 @@ function normalizeData(raw) {
 function loadData() {
   try {
     const raw = localStorage.getItem(DATA_KEY);
-    return raw ? normalizeData(JSON.parse(raw)) : defaults();
+    return raw ? normalizeData(JSON.parse(raw)) : normalizeData(defaults());
   } catch (err) {
     console.warn('Не удалось загрузить данные:', err);
-    return defaults();
+    return normalizeData(defaults());
   }
 }
 
@@ -999,6 +1006,32 @@ function persistSecure() {
   return true;
 }
 
+/* ---------- Биометрия для разблокировки PIN (Android) ---------- */
+
+function biometricBridge() {
+  const b = nativeBridge();
+  return b && typeof b.biometricAvailable === 'function' ? b : null;
+}
+
+function biometricAvailable() {
+  const b = biometricBridge();
+  if (!b) return false;
+  try { return !!b.biometricAvailable(); } catch (err) { return false; }
+}
+
+function biometricEnabled() {
+  const b = biometricBridge();
+  if (!b || typeof b.biometricEnabled !== 'function') return false;
+  try { return !!b.biometricEnabled(); } catch (err) { return false; }
+}
+
+function disableBiometric() {
+  const b = biometricBridge();
+  if (b && typeof b.biometricDisable === 'function') {
+    try { b.biometricDisable(); } catch (err) { /* ignore */ }
+  }
+}
+
 /* ---------- Попытки PIN и автоблокировка ---------- */
 
 const PIN_ATTEMPTS_KEY = 'wt_pin_attempts';
@@ -1081,6 +1114,8 @@ function renderLockScreen() {
         </label>
         <div class="small error-text mt-8" id="unlock-error"></div>
         <button type="button" class="btn btn-primary btn-block mt-12" data-action="unlock">${ic('lock')} Разблокировать</button>
+        ${biometricAvailable() && biometricEnabled()
+          ? `<button type="button" class="btn btn-soft btn-block mt-8" data-action="unlock-biometric">${ic('lock')} Войти по отпечатку или лицу</button>` : ''}
         <div class="small muted mt-16">PIN не восстанавливается. Если вы его забыли, используйте сохранённую JSON-копию.</div>
       </div>
     </div>`;
@@ -1128,23 +1163,46 @@ function pinErrorClear() {
 // при случайной порче данных или неудачном импорте.
 function maybeAutoBackup(force = false) {
   const s = data?.settings;
-  // Пока включён PIN, незашифрованные копии не создаём.
-  if (secureMode || !s || (!s.autoBackup && !force)) return;
+  // Пока включён PIN, незашифрованные копии не создаём; пока не пройден онбординг — тоже.
+  if (secureMode || !s || !s.onboardingDone || (!s.autoBackup && !force)) return;
   const last = Date.parse(s.lastBackupAt || '');
   if (!force && Number.isFinite(last) && Date.now() - last < 24 * 60 * 60 * 1000) return;
   const snapshot = JSON.stringify(data);
-  try { localStorage.setItem(AUTO_BACKUP_KEY, snapshot); }
-  catch (err) { return; }
+  let storedLocal = false;
+  try { localStorage.setItem(AUTO_BACKUP_KEY, snapshot); storedLocal = true; }
+  catch (err) { storedLocal = false; }
+  const bridge = nativeBridge();
+  let storedNative = false;
+  if (bridge && typeof bridge.writeAutoBackup === 'function') {
+    try { bridge.writeAutoBackup(snapshot, `workout-auto-${dateStr()}.json`); storedNative = true; } catch (err) { /* ignore */ }
+  }
+  if (!storedLocal && !storedNative) return;
   s.lastBackupAt = new Date().toISOString();
   persistData();
+}
+
+function backupAgoText(iso) {
+  const t = Date.parse(iso || '');
+  if (!Number.isFinite(t)) return '';
+  const days = Math.floor(Math.max(0, Date.now() - t) / (24 * 60 * 60 * 1000));
+  const when = new Date(t).toLocaleString('ru-RU');
+  if (days === 0) return `сегодня (${when})`;
+  if (days === 1) return `вчера (${when})`;
+  return `${days} ${plural(days, ['день', 'дня', 'дней'])} назад (${when})`;
+}
+
+function nativeAutoBackup() {
   const bridge = nativeBridge();
-  if (bridge && typeof bridge.writeAutoBackup === 'function') {
-    try { bridge.writeAutoBackup(snapshot, `workout-auto-${dateStr()}.json`); } catch (err) { /* ignore */ }
-  }
+  if (!bridge || typeof bridge.latestAutoBackup !== 'function') return null;
+  try {
+    const raw = bridge.latestAutoBackup();
+    return typeof raw === 'string' && raw.trim().length > 10 ? raw : null;
+  } catch (err) { return null; }
 }
 
 function hasAutoBackup() {
-  try { return localStorage.getItem(AUTO_BACKUP_KEY) !== null; } catch (err) { return false; }
+  try { if (localStorage.getItem(AUTO_BACKUP_KEY) !== null) return true; } catch (err) { /* ignore */ }
+  return !!nativeAutoBackup();
 }
 
 function saveData() {
@@ -1231,7 +1289,7 @@ function checkMeasurementReminder() {
     if (!r || !r.enabled || r.lastNotified === today || !measurementReminderDue(routine.id)) return;
     r.lastNotified = today;
     changed = true;
-    toast(`Пора обновить: ${routine.label.toLowerCase()} — прошло ${r.weeks} ${plural(r.weeks, ['неделя', 'недели', 'недель'])}`, 'success');
+    toast(`Пора обновить: ${routine.label.toLowerCase()} — прошл${r.weeks === 1 ? 'а' : 'о'} ${r.weeks} ${plural(r.weeks, ['неделя', 'недели', 'недель'])}`, 'success');
   });
   if (changed) { syncLegacyMeasurementReminder(); saveData(); }
 }
@@ -1327,6 +1385,7 @@ function setKeepAwake(enabled) {
 
 const ui = {
   view: 'workouts',
+  onboardingStep: 0,
   workoutId: null,
   templateId: null,
   exerciseFilter: '',
@@ -2586,10 +2645,84 @@ function ensureFullbodyPreset() {
 
 /* ---------- Рендер ---------- */
 
+/* ---------- Онбординг первого запуска ---------- */
+
+const ONBOARDING_STEPS = 3;
+
+function finishOnboarding(nextView) {
+  data.settings.onboardingDone = true;
+  ui.onboardingStep = 0;
+  if (nextView) ui.view = nextView;
+  saveData();
+  render();
+  if (nextView === 'plan') toast('Настройте план тренировок');
+}
+
+function renderOnboarding() {
+  applyTheme();
+  const banner = $('#timer-banner');
+  if (banner) { banner.classList.add('hidden'); banner.innerHTML = ''; }
+  const nav = $('#bottom-nav');
+  if (nav) nav.innerHTML = '';
+  if (modalState) closeModal();
+  document.body.classList.remove('timer-active');
+  const step = Math.max(0, Math.min(ONBOARDING_STEPS - 1, Number(ui.onboardingStep) || 0));
+  const goal = data.settings.fitnessGoal;
+  const dots = Array.from({ length: ONBOARDING_STEPS }, (_, i) =>
+    `<span class="onboarding-dot${i === step ? ' active' : ''}"></span>`).join('');
+  let body = '';
+  if (step === 0) {
+    body = `
+      <h1>Добро пожаловать!</h1>
+      <p class="muted">Дневник тренировок записывает подходы, считает прогресс и подсказывает, что тренировать сегодня. Ответьте на пару вопросов — или пропустите, всё можно настроить позже.</p>
+      <div class="card mt-16">
+        <h3 class="mt-0">Какая у вас цель?</h3>
+        <div class="row wrap">
+          ${[['strength', 'Сила и мышцы'], ['tone', 'Тонус и форма'], ['health', 'Поддерживать здоровье']].map(([id, label]) =>
+            `<button type="button" class="btn btn-sm ${goal === id ? 'btn-primary' : 'btn-soft'}" data-action="onboarding-goal" data-goal="${id}">${label}</button>`).join('')}
+        </div>
+        <div class="small muted mt-8">Это подсказка для старта, её можно изменить позже.</div>
+      </div>`;
+  } else if (step === 1) {
+    body = `
+      <h1>План тренировок</h1>
+      <p class="muted">План подсказывает, что делать сегодня: по дням недели или плавающей ротацией. Дни можно собрать по группам мышц с целями по подходам или из своих шаблонов.</p>
+      <div class="card mt-16">
+        <button type="button" class="btn btn-soft btn-sm" data-action="onboarding-open-plan">${ic('calendar', 'sm')} Открыть план</button>
+        <div class="small muted mt-8">План необязателен — можно просто начинать тренировки вручную.</div>
+      </div>`;
+  } else {
+    body = `
+      <h1>Как вводить подход</h1>
+      <p class="muted">В тренировке у каждого упражнения есть строки подходов. Заполняйте вес и повторения — остальное приложение посчитает само.</p>
+      <div class="card mt-16">
+        <div class="onboarding-example tiny muted"><span>№</span><span>Вес, кг</span><span>Повт.</span><span>RIR</span></div>
+        <div class="onboarding-example"><span class="set-num">1</span><span>60</span><span>8</span><span>2</span></div>
+        <div class="small muted mt-8">RIR — сколько повторений осталось до отказа (0–10). После подхода запустится таймер отдыха, а прошлые результаты видны подсказкой.</div>
+      </div>`;
+  }
+  $('#app').innerHTML = `
+    <div class="onboarding">
+      <div class="row-between onboarding-top">
+        <div class="onboarding-dots">${dots}</div>
+        <button type="button" class="btn btn-ghost btn-sm" data-action="onboarding-skip">Пропустить</button>
+      </div>
+      ${body}
+      <div class="row onboarding-actions">
+        ${step > 0 ? `<button type="button" class="btn btn-soft" data-action="onboarding-prev">Назад</button>` : ''}
+        ${step < ONBOARDING_STEPS - 1
+          ? `<button type="button" class="btn btn-primary grow" data-action="onboarding-next">Далее</button>`
+          : `<button type="button" class="btn btn-primary grow" data-action="onboarding-finish">${ic('check', 'sm')} Начать</button>`}
+      </div>
+      <div class="small muted center mt-16">Шаг ${step + 1} из ${ONBOARDING_STEPS}</div>
+    </div>`;
+}
+
 function render(opts = {}) {
   applyTheme();
   // Заблокированное состояние не должно показывать никаких данных тренировок.
   if (secureMode && !secureUnlocked) { renderLockScreen(); return; }
+  if (!data.settings.onboardingDone) { renderOnboarding(); return; }
 
   const active = document.activeElement;
   let focusKey = opts.focusKey || active?.dataset?.focusKey || null;
@@ -3218,7 +3351,7 @@ function viewWorkout() {
           ${prog ? `<div class="progress-hint ${prog.suggested !== prog.weight ? 'changed' : ''}">${esc(prog.text)}</div>` : ''}
           <div class="row wrap mt-8">
             ${prog ? `<button type="button" class="btn btn-soft btn-sm" data-action="apply-progression" data-id="${it.id}">${ic('check', 'sm')} Принять ${prog.bodyweight ? '+' : ''}${fmtNum(prog.suggested)} кг</button>` : ''}
-            ${prevSets.length ? `<button type="button" class="btn btn-soft btn-sm" data-action="fill-previous" data-id="${it.id}">${ic('copy', 'sm')} Подставить прошлый раз</button>` : ''}
+            ${prevSets.length ? `<button type="button" class="btn btn-soft btn-sm" data-action="fill-previous" data-id="${it.id}">${ic('copy', 'sm')} Как в прошлый раз</button>` : ''}
           </div>
           <div class="small muted mt-8">${type === 'cardio'
             ? 'Кардио: длительность в минутах, скорость, дистанция, темп и профиль. Объём не считается.'
@@ -4390,8 +4523,10 @@ function viewSettings() {
              ${ic('reset')} ${s.autoBackup ? 'Автобэкап раз в сутки: включён' : 'Автобэкап раз в сутки: выключен'}
            </button>
            <div class="small muted mt-8">${s.lastBackupAt
-             ? `Последняя локальная копия: ${esc(new Date(s.lastBackupAt).toLocaleString('ru-RU'))}.`
-             : 'Локальная копия ещё не создана.'} ${nativeBridge() ? 'В APK она также сохраняется в файлы приложения.' : ''}</div>
+             ? `Последняя автокопия: ${esc(backupAgoText(s.lastBackupAt))}.`
+             : 'Автокопия ещё не создана.'} ${nativeBridge()
+               ? 'Файл сохраняется в «Документы/Дневник тренировок» (Android 10+) и в память приложения.'
+               : 'Копия хранится в этом браузере.'}</div>
            ${hasAutoBackup() ? `<button type="button" class="btn btn-soft btn-block mt-8" data-action="backup-restore">${ic('upload')} Восстановить из автобэкапа</button>` : ''}`}
     </div>
     </div>
@@ -4403,6 +4538,7 @@ function viewSettings() {
         ? `<div class="small muted mb-12">Данные зашифрованы. Без PIN их не прочитать ни в браузере, ни в APK.</div>
            <button type="button" class="btn btn-soft btn-block" data-action="change-pin">${ic('edit')} Сменить PIN-код</button>
            <button type="button" class="btn btn-soft btn-block mt-8" data-action="lock-now">${ic('lock')} Заблокировать сейчас</button>
+           ${biometricAvailable() ? `<button type="button" class="btn btn-soft btn-block mt-8" data-action="biometric-toggle">${ic('lock')} ${biometricEnabled() ? 'Вход по биометрии: включён' : 'Вход по биометрии: выключен'}</button>` : ''}
            <button type="button" class="btn btn-soft btn-block mt-8" data-action="disable-pin">${ic('trash')} Выключить PIN и шифрование</button>
            <div class="small muted mt-12">Блокировать при уходе в фон</div>
            <div class="segmented mt-8">
@@ -4431,7 +4567,7 @@ function viewSettings() {
     </div>
 
     <button type="button" class="btn btn-danger btn-block" data-action="reset">${ic('reset')} Сбросить все данные</button>
-    <div class="small muted center mt-16">Версия 1.29 · Работает без интернета</div>`;
+    <div class="small muted center mt-16">Версия 1.32 · Работает без интернета</div>`;
 }
 
 /* ---------- Таймер отдыха ---------- */
@@ -7248,7 +7384,7 @@ function handleAction(action, el) {
 
     case 'backup-restore':
       confirmDialog('Восстановить из автобэкапа?', 'Текущие данные будут заменены локальной копией, созданной автоматически.', 'Восстановить', () => {
-        const raw = localStorage.getItem(AUTO_BACKUP_KEY);
+        const raw = localStorage.getItem(AUTO_BACKUP_KEY) || nativeAutoBackup();
         if (!raw) { toast('Автобэкап не найден', 'error'); return; }
         try {
           data = normalizeData(JSON.parse(raw));
@@ -7287,6 +7423,7 @@ function handleAction(action, el) {
             securePin = pin;
             secureMode = true;
             secureUnlocked = true;
+            disableBiometric();
             // Незашифрованные копии больше не нужны и небезопасны.
             localStorage.removeItem(DATA_KEY);
             localStorage.removeItem(BACKUP_KEY);
@@ -7337,6 +7474,7 @@ function handleAction(action, el) {
               if (seq !== secureWriteSeq) return;
               writeSecureBlob(blob);
               securePin = pin;
+              disableBiometric();
               resetPinAttempts();
               closeModal();
               toast('PIN изменён', 'success');
@@ -7379,6 +7517,7 @@ function handleAction(action, el) {
             secureUnlocked = true;
             securePin = null;
             secureBlob = null;
+            disableBiometric();
             clearSecureKeyCache();
             secureWriteSeq++;
             resetPinAttempts();
@@ -7409,6 +7548,58 @@ function handleAction(action, el) {
 
     case 'unlock':
       unlockWithPin();
+      break;
+
+    case 'unlock-biometric': {
+      const bio = biometricBridge();
+      if (!bio || typeof bio.biometricUnlock !== 'function') { pinError('Биометрия недоступна'); break; }
+      try { bio.biometricUnlock(); } catch (err) { pinError('Не удалось запустить проверку биометрии'); }
+      break;
+    }
+
+    case 'biometric-toggle': {
+      const bio = biometricBridge();
+      if (!bio) break;
+      if (biometricEnabled()) {
+        disableBiometric();
+        toast('Вход по биометрии выключен');
+        render();
+      } else if (!securePin) {
+        toast('Сначала разблокируйте данные PIN-кодом', 'error');
+      } else if (typeof bio.biometricEnable !== 'function') {
+        toast('Биометрия недоступна', 'error');
+      } else {
+        try { bio.biometricEnable(securePin); } catch (err) { toast('Не удалось включить биометрию', 'error'); }
+      }
+      break;
+    }
+
+    case 'onboarding-goal':
+      data.settings.fitnessGoal = ['strength', 'tone', 'health'].includes(el.dataset.goal) ? el.dataset.goal : null;
+      saveData();
+      render();
+      break;
+
+    case 'onboarding-next':
+      ui.onboardingStep = Math.min(ONBOARDING_STEPS - 1, (Number(ui.onboardingStep) || 0) + 1);
+      render();
+      break;
+
+    case 'onboarding-prev':
+      ui.onboardingStep = Math.max(0, (Number(ui.onboardingStep) || 0) - 1);
+      render();
+      break;
+
+    case 'onboarding-skip':
+      finishOnboarding('workouts');
+      break;
+
+    case 'onboarding-open-plan':
+      finishOnboarding('plan');
+      break;
+
+    case 'onboarding-finish':
+      finishOnboarding('workouts');
       break;
 
     case 'alert':
@@ -7499,7 +7690,9 @@ function handleAction(action, el) {
         confirmText: 'Да, сбросить',
         danger: true,
         onConfirm: () => {
+          disableBiometric();
           data = defaults();
+          data.settings.onboardingDone = true;
           saveData();
           stopMediaSession(false);
           timer = null;
@@ -8272,6 +8465,25 @@ function initCommon() {
     });
   }
 }
+
+window.onBiometricEnrollResult = function (ok, message) {
+  if (ok) { toast('Вход по биометрии включён', 'success'); render(); }
+  else { toast(message || 'Не удалось включить биометрию', 'error'); render(); }
+};
+
+window.onBiometricUnlockResult = function (ok, value) {
+  if (ok) {
+    const input = $('#unlock-pin');
+    if (input) input.value = value;
+    resetPinAttempts();
+    unlockWithPin();
+  } else {
+    const msg = typeof value === 'string' ? value : '';
+    if (msg) pinError(msg);
+    const input = $('#unlock-pin');
+    if (input) input.focus();
+  }
+};
 
 function init() {
   initCommon();
