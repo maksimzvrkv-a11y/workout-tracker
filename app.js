@@ -1433,13 +1433,26 @@ function openRirHelp() {
 
 /* ---------- Тема ---------- */
 
-function applyTheme() {
+function resolvedThemeId() {
   const selected = THEME_IDS.has(data.settings.theme) ? data.settings.theme : 'system';
   const systemDark = !!(window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches);
-  const id = selected === 'system' ? (systemDark ? 'dark' : 'light') : selected;
+  return selected === 'system' ? (systemDark ? 'dark' : 'light') : selected;
+}
+
+function syncNativeSystemBars(themeId = resolvedThemeId()) {
+  const bridge = nativeBridge();
+  if (!bridge || typeof bridge.setLightStatusBars !== 'function') return;
+  const dark = themeId === 'dark' || themeId === 'ocean';
+  try { bridge.setLightStatusBars(!dark); } catch (err) { /* ignore */ }
+}
+
+function applyTheme() {
+  const id = resolvedThemeId();
   document.documentElement.dataset.theme = id;
   const meta = $('meta[name="theme-color"]');
   if (meta) meta.content = (THEMES.find((t) => t.id === id) || THEMES[0]).meta;
+  // Во время тёмного сплэша значки статус-бара остаются светлыми; после него — по теме.
+  if (!document.querySelector('#launch-splash')) syncNativeSystemBars(id);
 }
 
 /* ---------- Вспомогательное для тренировок ---------- */
@@ -4418,7 +4431,7 @@ function viewSettings() {
     </div>
 
     <button type="button" class="btn btn-danger btn-block" data-action="reset">${ic('reset')} Сбросить все данные</button>
-    <div class="small muted center mt-16">Версия 1.23 · Работает без интернета</div>`;
+    <div class="small muted center mt-16">Версия 1.28 · Работает без интернета</div>`;
 }
 
 /* ---------- Таймер отдыха ---------- */
@@ -8195,12 +8208,36 @@ function startApp() {
 
 }
 
+const LAUNCH_SPLASH_MIN_MS = 1000;
+
+function launchSplashVisibleFor() {
+  try {
+    if (window.performance && performance.getEntriesByType) {
+      const paints = performance.getEntriesByType('paint')
+        .filter((e) => e.name === 'first-paint' || e.name === 'first-contentful-paint')
+        .map((e) => e.startTime);
+      if (paints.length) return performance.now() - Math.min(...paints);
+    }
+  } catch (err) { /* ignore */ }
+  return window.performance ? performance.now() : LAUNCH_SPLASH_MIN_MS;
+}
+
 function setupLaunchSplash() {
   const splash = $('#launch-splash');
   if (!splash) return;
   splash.addEventListener('animationend', (event) => {
-    if (event.target === splash && event.animationName === 'launchSplashOut') splash.remove();
+    if (event.target === splash && event.animationName === 'launchSplashOut') {
+      splash.remove();
+      syncNativeSystemBars(resolvedThemeId());
+    }
   });
+  // Анимация появления запускается сразу из CSS, поэтому сплэш с логотипом виден
+  // с первого кадра страницы. Убираем его только после инициализации приложения
+  // и не раньше, чем он пробудет на экране хотя бы LAUNCH_SPLASH_MIN_MS.
+  const wait = Math.max(0, LAUNCH_SPLASH_MIN_MS - launchSplashVisibleFor());
+  setTimeout(() => {
+    if (splash.isConnected) splash.classList.add('launch-done');
+  }, wait);
 }
 
 function initCommon() {
